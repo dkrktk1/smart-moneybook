@@ -1,5 +1,12 @@
 import React from 'react';
-import { CheckCircle2, AlertCircle, Info, AlertTriangle, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  AlertCircle,
+  Info,
+  AlertTriangle,
+  Loader2,
+  X,
+} from 'lucide-react';
 import { ToastMessage } from '../types/ledger';
 
 interface ToastContainerProps {
@@ -31,6 +38,11 @@ const variantStyles: Record<
     iconColor: 'text-blue-600',
     Icon: Info,
   },
+  loading: {
+    border: 'border-slate-200 bg-white',
+    iconColor: 'text-blue-600 animate-spin',
+    Icon: Loader2,
+  },
 };
 
 export const ToastContainer: React.FC<ToastContainerProps> = ({
@@ -42,7 +54,7 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({
   return (
     <div
       aria-live="polite"
-      className="fixed top-4 right-4 z-50 flex flex-col gap-2 w-[calc(100vw-2rem)] max-w-sm pointer-events-none"
+      className="fixed top-4 right-4 z-[70] flex flex-col gap-2 w-[calc(100vw-2rem)] max-w-sm pointer-events-none"
     >
       {toasts.map((toast) => {
         const { border, iconColor, Icon } = variantStyles[toast.variant];

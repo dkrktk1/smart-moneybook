@@ -35,7 +35,7 @@ interface LoansTabProps {
     incomeAccount: string;
   }) => Promise<void>;
   onDeleteLoan: (loan: LoanWithStats) => void;
-  onSubmitRepayment: (rows: TransactionDraft[]) => Promise<void>;
+  onSubmitRepayment: (rows: TransactionDraft[]) => Promise<void> | void;
 }
 
 function formatDDay(days: number | null): { text: string; urgent: boolean } {

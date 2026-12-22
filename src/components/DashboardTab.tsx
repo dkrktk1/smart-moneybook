@@ -32,6 +32,7 @@ interface DashboardTabProps {
   summaryRows: SummaryRow[];
   metaRows: MetaRow[];
   loading: boolean;
+  isFullYearLoaded?: boolean;
   isConfigured: boolean;
   onYearChange: (year: string) => void;
   onMonthChange: (month: number | 'all') => void;
@@ -61,6 +62,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   summaryRows,
   metaRows,
   loading,
+  isFullYearLoaded = true,
   isConfigured,
   onYearChange,
   onMonthChange,
@@ -169,6 +171,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   }, [categoryBreakdown]);
 
   // Chart 2: Monthly income vs expense for selectedYear
+  // During Step 1 (bootstrap monthTransactions only), use summaryRows so all 12 months render immediately.
   const monthlyData = useMemo(() => {
     const arr = MONTHS.map((m) => ({
       month: m,
@@ -178,11 +181,28 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
       순저축: 0,
     }));
 
-    for (const tx of transactions) {
-      const m = getMonthFromDate(tx.날짜);
-      if (m >= 1 && m <= 12) {
-        if (tx.구분 === '수입') arr[m - 1].수입 += tx.금액;
-        else arr[m - 1].지출 += tx.금액;
+    const yearSummaryRows = !isFullYearLoaded
+      ? summaryRows.filter((row) => {
+          const yr = row.연도 || (row.연월 ? row.연월.slice(0, 4) : '');
+          return yr === selectedYear;
+        })
+      : [];
+
+    if (!isFullYearLoaded && yearSummaryRows.length > 0) {
+      for (const row of yearSummaryRows) {
+        const m = row.연월 && row.연월.length >= 7 ? Number(row.연월.slice(5, 7)) : 0;
+        if (m >= 1 && m <= 12) {
+          if (row.구분 === '수입') arr[m - 1].수입 += row.합계금액;
+          else arr[m - 1].지출 += row.합계금액;
+        }
+      }
+    } else {
+      for (const tx of transactions) {
+        const m = getMonthFromDate(tx.날짜);
+        if (m >= 1 && m <= 12) {
+          if (tx.구분 === '수입') arr[m - 1].수입 += tx.금액;
+          else arr[m - 1].지출 += tx.금액;
+        }
       }
     }
 
@@ -190,7 +210,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
       item.순저축 = item.수입 - item.지출;
     }
     return arr;
-  }, [transactions]);
+  }, [transactions, summaryRows, selectedYear, isFullYearLoaded]);
 
   // Chart 3: Multi-year trend from Summary_All
   const multiYearData = useMemo(() => {

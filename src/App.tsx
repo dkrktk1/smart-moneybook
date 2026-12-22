@@ -9,6 +9,8 @@ import {
   Wallet,
   LogOut,
   Lock,
+  RefreshCw,
+  Loader2,
 } from 'lucide-react';
 import {
   ApiConfig,
@@ -31,13 +33,13 @@ import {
   apiAddTemplate,
   apiAddTransaction,
   apiAddTransactions,
+  apiBootstrap,
   apiDeleteLoan,
   apiDeleteTemplate,
   apiDeleteTransaction,
   apiGetLoans,
   apiGetMeta,
   apiGetSummary,
-  apiGetTemplates,
   apiGetTransactions,
   apiGetYears,
   apiUpdateLoan,
@@ -46,7 +48,17 @@ import {
   hasApiConfig,
   loadGasUrl,
 } from './services/gasApi';
-import { getYearFromDate } from './utils/format';
+import {
+  clearLedgerCache,
+  loadLedgerCache,
+  saveLedgerCache,
+} from './services/ledgerCache';
+import { getMonthFromDate, getYearFromDate } from './utils/format';
+import {
+  applyTransactionsDeltaToSummary,
+  generateClientUUID,
+  mergeFetchedTransactionsWithPending,
+} from './utils/summaryOptimistic';
 import { ToastContainer } from './components/ToastContainer';
 import { ConfirmModal } from './components/ConfirmModal';
 import { TransactionModal } from './components/TransactionModal';
@@ -89,6 +101,7 @@ const NAV_ITEMS: Array<{
 
 export default function App() {
   const currentYearFallback = String(new Date().getFullYear());
+  const currentMonthFallback = new Date().getMonth() + 1;
 
   // Always start locked; token is kept in memory only and never persisted
   const [authState, setAuthState] = useState<AuthState>('locked');
@@ -101,17 +114,27 @@ export default function App() {
   // Navigation (State + Hash sync — safe for GitHub Pages without BrowserRouter)
   const [activeTab, setActiveTab] = useState<TabId>(getInitialTabFromHash);
 
-  // Ledger state & year-level cache
+  // Ledger state & year-level memory cache
   const [years, setYears] = useState<string[]>([currentYearFallback]);
   const [selectedYear, setSelectedYear] = useState<string>(currentYearFallback);
-  const [selectedMonth, setSelectedMonth] = useState<number | 'all'>('all');
+  const [selectedMonth, setSelectedMonth] = useState<number | 'all'>(
+    currentMonthFallback
+  );
   const [txCache, setTxCache] = useState<Record<string, Transaction[]>>({});
+  const [loadedFullYears, setLoadedFullYears] = useState<Record<string, boolean>>({});
   const [summaryRows, setSummaryRows] = useState<SummaryRow[]>([]);
   const [metaRows, setMetaRows] = useState<MetaRow[]>([]);
   const [loans, setLoans] = useState<LoanWithStats[]>([]);
   const [loansLoading, setLoansLoading] = useState<boolean>(false);
   const [templates, setTemplates] = useState<Template[]>([]);
-  const [loading, setLoading] = useState<boolean>(false);
+
+  // Loading states:
+  // - initialBlockingLoading: full-screen overlay ONLY on first login when no local cache exists
+  // - syncCount: non-blocking header "동기화 중" badge for background sync & optimistic saves
+  // - yearLoading: lightweight skeleton only when switching to an uncached year
+  const [initialBlockingLoading, setInitialBlockingLoading] = useState<boolean>(false);
+  const [syncCount, setSyncCount] = useState<number>(0);
+  const [yearLoading, setYearLoading] = useState<boolean>(false);
 
   // Deep-link filter when clicking category in Dashboard
   const [pendingMajorFilter, setPendingMajorFilter] = useState<string>('');
@@ -125,23 +148,101 @@ export default function App() {
     undefined
   );
 
+  // Refs for concurrency safety, optimistic reconciliation, and SWR cache persistence
   const txCacheRef = useRef(txCache);
   txCacheRef.current = txCache;
 
-  const showToast = useCallback(
-    (variant: ToastVariant, title: string, description?: string) => {
-      const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      setToasts((prev) => [...prev, { id, variant, title, description }]);
-      setTimeout(() => {
-        setToasts((prev) => prev.filter((item) => item.id !== id));
-      }, 4200);
-    },
-    []
+  const loadedFullYearsRef = useRef(loadedFullYears);
+  loadedFullYearsRef.current = loadedFullYears;
+
+  const sessionEpochRef = useRef(0);
+  const cacheReadyRef = useRef(false);
+  const activeCacheYearRef = useRef<string>(currentYearFallback);
+
+  const pendingAddedTxRef = useRef<Map<string, Transaction>>(new Map());
+  const pendingUpdatedTxRef = useRef<Map<string, Transaction>>(new Map());
+  const pendingDeletedTxIdsRef = useRef<Set<string>>(new Set());
+
+  const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map()
   );
 
-  const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((item) => item.id !== id));
+  const beginSync = useCallback(() => {
+    setSyncCount((c) => c + 1);
   }, []);
+
+  const endSync = useCallback(() => {
+    setSyncCount((c) => Math.max(0, c - 1));
+  }, []);
+
+  const clearToastTimer = useCallback((id: string) => {
+    const existing = toastTimersRef.current.get(id);
+    if (existing) {
+      clearTimeout(existing);
+      toastTimersRef.current.delete(id);
+    }
+  }, []);
+
+  const scheduleToastDismiss = useCallback(
+    (id: string, duration = 4200) => {
+      clearToastTimer(id);
+      const timer = setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+        toastTimersRef.current.delete(id);
+      }, duration);
+      toastTimersRef.current.set(id, timer);
+    },
+    [clearToastTimer]
+  );
+
+  const showToast = useCallback(
+    (
+      variant: ToastVariant,
+      title: string,
+      description?: string,
+      options?: { persist?: boolean; duration?: number }
+    ): string => {
+      const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev, { id, variant, title, description }]);
+      if (!options?.persist) {
+        scheduleToastDismiss(id, options?.duration ?? 4200);
+      }
+      return id;
+    },
+    [scheduleToastDismiss]
+  );
+
+  const updateToast = useCallback(
+    (
+      id: string,
+      variant: ToastVariant,
+      title: string,
+      description?: string,
+      duration = 3200
+    ) => {
+      setToasts((prev) => {
+        const exists = prev.some((item) => item.id === id);
+        if (!exists) {
+          return [...prev, { id, variant, title, description }];
+        }
+        return prev.map((item) =>
+          item.id === id ? { ...item, variant, title, description } : item
+        );
+      });
+      if (variant !== 'loading') {
+        scheduleToastDismiss(id, duration);
+      }
+    },
+    [scheduleToastDismiss]
+  );
+
+  const dismissToast = useCallback(
+    (id: string) => {
+      clearToastTimer(id);
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    },
+    [clearToastTimer]
+  );
 
   const requestConfirm = useCallback(
     (opts: {
@@ -160,15 +261,58 @@ export default function App() {
     []
   );
 
+  // Persist latest authenticated snapshot into localStorage (`moneybook_cache_v1`) for SWR instant boot
+  useEffect(() => {
+    if (authState !== 'authenticated') return;
+    if (!cacheReadyRef.current) return;
+    if (!apiConfig.url.trim()) return;
+
+    const cacheYear = activeCacheYearRef.current || selectedYear;
+    const cacheTransactions = txCache[cacheYear] || [];
+
+    saveLedgerCache({
+      version: 1,
+      url: apiConfig.url.trim(),
+      updatedAt: Date.now(),
+      years,
+      activeYear: cacheYear,
+      activeMonth:
+        typeof selectedMonth === 'number' ? selectedMonth : currentMonthFallback,
+      transactions: cacheTransactions,
+      isFullYear: Boolean(loadedFullYears[cacheYear]),
+      summary: summaryRows,
+      meta: metaRows,
+      templates,
+      loans,
+    });
+  }, [
+    authState,
+    apiConfig.url,
+    years,
+    selectedYear,
+    selectedMonth,
+    currentMonthFallback,
+    txCache,
+    loadedFullYears,
+    summaryRows,
+    metaRows,
+    templates,
+    loans,
+  ]);
+
   const refreshLoans = useCallback(
     async (configOverride?: ApiConfig, silent = false) => {
       const cfg = configOverride || apiConfig;
       if (!hasApiConfig(cfg)) return;
+      const epoch = sessionEpochRef.current;
       setLoansLoading(true);
+      beginSync();
       try {
         const data = await apiGetLoans(cfg);
+        if (epoch !== sessionEpochRef.current) return;
         setLoans(data);
       } catch (err) {
+        if (epoch !== sessionEpochRef.current) return;
         if (!silent) {
           showToast(
             'error',
@@ -177,10 +321,13 @@ export default function App() {
           );
         }
       } finally {
-        setLoansLoading(false);
+        if (epoch === sessionEpochRef.current) {
+          setLoansLoading(false);
+        }
+        endSync();
       }
     },
-    [apiConfig, showToast]
+    [apiConfig, beginSync, endSync, showToast]
   );
 
   const navigateTab = useCallback(
@@ -204,45 +351,123 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  // Fast initial load: fetch latest year transactions + summary + meta + loans + templates
-  const bootstrapData = useCallback(
+  /**
+   * 2-Stage Fast Bootstrap + Stale-While-Revalidate Cache:
+   * - If `moneybook_cache_v1` exists for this URL, render cached dashboard immediately (<0.1s)
+   *   and refresh quietly in background with only the top-right "동기화 중" badge.
+   * - Stage 1 (Single API call): `bootstrap` -> active month transactions, summary, meta, templates, years
+   * - Stage 2 (Background sequential lazy load):
+   *   1) `get_transactions&year={activeYear}` -> upgrade active year cache to full year
+   *   2) `get_loans` -> populate loans dashboard
+   */
+  const runFastBootstrap = useCallback(
     async (
       config: ApiConfig,
-      preferredYear?: string,
-      preloadedYears?: string[]
+      options?: {
+        preferredYear?: string;
+        useCache?: boolean;
+        preloadedYears?: string[];
+      }
     ) => {
       if (!hasApiConfig(config)) return;
-      setLoading(true);
-      setLoansLoading(true);
+      const epoch = sessionEpochRef.current;
+      const shouldUseCache = options?.useCache !== false;
+
+      const cached = shouldUseCache ? loadLedgerCache(config.url) : null;
+      const hadCache = Boolean(cached);
+
+      if (cached) {
+        const cachedYears =
+          cached.years.length > 0 ? cached.years : [currentYearFallback];
+        const cachedYear = cached.activeYear || cachedYears[0];
+        activeCacheYearRef.current = cachedYear;
+        setYears(cachedYears);
+        setSelectedYear(cachedYear);
+        setSelectedMonth(currentMonthFallback);
+        setTxCache({ [cachedYear]: cached.transactions });
+        setLoadedFullYears(cached.isFullYear ? { [cachedYear]: true } : {});
+        setSummaryRows(cached.summary);
+        setMetaRows(cached.meta);
+        setTemplates(cached.templates);
+        setLoans(cached.loans);
+        cacheReadyRef.current = true;
+        setInitialBlockingLoading(false);
+      } else {
+        setInitialBlockingLoading(true);
+      }
+
+      const reqYear =
+        options?.preferredYear ||
+        (options?.preloadedYears && options.preloadedYears[0]) ||
+        currentYearFallback;
+      const reqMonth = currentMonthFallback;
+
+      // Stage 1: Single bootstrap API call
+      let activeYear = reqYear;
+      beginSync();
       try {
-        const fetchedYears =
-          preloadedYears && preloadedYears.length > 0
-            ? preloadedYears
-            : await apiGetYears(config);
+        const res = await apiBootstrap(config, reqYear, reqMonth);
+        if (epoch !== sessionEpochRef.current) return;
+
         const normalizedYears =
-          fetchedYears.length > 0 ? fetchedYears : [currentYearFallback];
+          res.years.length > 0
+            ? res.years
+            : options?.preloadedYears && options.preloadedYears.length > 0
+              ? options.preloadedYears
+              : [reqYear];
+
+        activeYear = res.activeYear || normalizedYears[0] || currentYearFallback;
+        const activeMonthNum = Number(res.activeMonth) || currentMonthFallback;
+        activeCacheYearRef.current = activeYear;
+
         setYears(normalizedYears);
+        if (!hadCache || options?.preferredYear) {
+          setSelectedYear(activeYear);
+          setSelectedMonth(activeMonthNum);
+        }
 
-        const targetYear =
-          preferredYear && normalizedYears.includes(preferredYear)
-            ? preferredYear
-            : normalizedYears[0];
-        setSelectedYear(targetYear);
+        // Preserve full-year cached transactions for other months until Stage 2 finishes
+        setTxCache((prev) => {
+          const existingForYear = prev[activeYear];
+          const wasFull = Boolean(loadedFullYearsRef.current[activeYear]);
+          if (wasFull && existingForYear && existingForYear.length > 0) {
+            const nonTargetMonthRows = existingForYear.filter(
+              (tx) => getMonthFromDate(tx.날짜) !== activeMonthNum
+            );
+            const mergedMonth = mergeFetchedTransactionsWithPending(
+              activeYear,
+              res.monthTransactions,
+              pendingAddedTxRef.current,
+              pendingUpdatedTxRef.current,
+              pendingDeletedTxIdsRef.current
+            ).filter((tx) => getMonthFromDate(tx.날짜) === activeMonthNum);
+            return {
+              ...prev,
+              [activeYear]: [...mergedMonth, ...nonTargetMonthRows],
+            };
+          }
 
-        const [txData, sumData, mData, loanData, tplData] = await Promise.all([
-          apiGetTransactions(config, targetYear),
-          apiGetSummary(config),
-          apiGetMeta(config),
-          apiGetLoans(config).catch(() => [] as LoanWithStats[]),
-          apiGetTemplates(config).catch(() => [] as Template[]),
-        ]);
+          const merged = mergeFetchedTransactionsWithPending(
+            activeYear,
+            res.monthTransactions,
+            pendingAddedTxRef.current,
+            pendingUpdatedTxRef.current,
+            pendingDeletedTxIdsRef.current
+          );
+          return { ...prev, [activeYear]: merged };
+        });
 
-        setTxCache({ [targetYear]: txData });
-        setSummaryRows(sumData);
-        setMetaRows(mData);
-        setLoans(loanData);
-        setTemplates(tplData);
+        const pendingAddedList = [...pendingAddedTxRef.current.values()];
+        setSummaryRows(
+          pendingAddedList.length > 0
+            ? applyTransactionsDeltaToSummary(res.summary, pendingAddedList, [])
+            : res.summary
+        );
+        setMetaRows(res.meta);
+        setTemplates(res.templates);
+        cacheReadyRef.current = true;
       } catch (err) {
+        if (epoch !== sessionEpochRef.current) return;
         showToast(
           'error',
           '데이터 불러오기 실패',
@@ -250,12 +475,53 @@ export default function App() {
             ? err.message
             : '구글 시트 API 연결 상태를 확인해 주세요.'
         );
+        return;
       } finally {
-        setLoading(false);
-        setLoansLoading(false);
+        if (epoch === sessionEpochRef.current) {
+          setInitialBlockingLoading(false);
+        }
+        endSync();
       }
+
+      // Stage 2: Non-blocking sequential background lazy loading
+      void (async () => {
+        beginSync();
+        try {
+          // 2-1. Full year transactions for activeYear
+          const fullYearRows = await apiGetTransactions(config, activeYear);
+          if (epoch !== sessionEpochRef.current) return;
+
+          const mergedFullYear = mergeFetchedTransactionsWithPending(
+            activeYear,
+            fullYearRows,
+            pendingAddedTxRef.current,
+            pendingUpdatedTxRef.current,
+            pendingDeletedTxIdsRef.current
+          );
+          setTxCache((prev) => ({ ...prev, [activeYear]: mergedFullYear }));
+          setLoadedFullYears((prev) => ({ ...prev, [activeYear]: true }));
+
+          // 2-2. Loans data (sequential)
+          setLoansLoading(true);
+          try {
+            const loanData = await apiGetLoans(config);
+            if (epoch !== sessionEpochRef.current) return;
+            setLoans(loanData);
+          } catch {
+            // Silent background failure; user can retry in Loans tab
+          } finally {
+            if (epoch === sessionEpochRef.current) {
+              setLoansLoading(false);
+            }
+          }
+        } catch {
+          // Non-blocking background sync error; current month view stays usable
+        } finally {
+          endSync();
+        }
+      })();
     },
-    [currentYearFallback, showToast]
+    [currentYearFallback, currentMonthFallback, beginSync, endSync, showToast]
   );
 
   // Purge any previously saved tokens on initial mount
@@ -264,27 +530,44 @@ export default function App() {
   }, []);
 
   const lockAppNow = useCallback(
-    (reasonNotice = '', showLockToast = false) => {
+    (
+      reasonNotice = '',
+      options?: { showLockToast?: boolean; purgeLocalCache?: boolean }
+    ) => {
+      sessionEpochRef.current += 1;
+      cacheReadyRef.current = false;
       clearAuthTokens();
+      if (options?.purgeLocalCache) {
+        clearLedgerCache();
+      }
+      pendingAddedTxRef.current.clear();
+      pendingUpdatedTxRef.current.clear();
+      pendingDeletedTxIdsRef.current.clear();
+
       setApiConfig({ url: loadGasUrl(), token: '' });
       setTxCache({});
+      setLoadedFullYears({});
       setSummaryRows([]);
       setMetaRows([]);
       setLoans([]);
       setTemplates([]);
       setYears([currentYearFallback]);
       setSelectedYear(currentYearFallback);
-      setSelectedMonth('all');
+      setSelectedMonth(currentMonthFallback);
+      setInitialBlockingLoading(false);
+      setSyncCount(0);
+      setYearLoading(false);
+      setLoansLoading(false);
       setTxModalOpen(false);
       setEditingTx(null);
       setConfirmModal(null);
       setLockNotice(reasonNotice);
       setAuthState('locked');
-      if (showLockToast) {
-        showToast('info', '안전하게 잠금 처리되었습니다.');
+      if (options?.showLockToast) {
+        showToast('info', '안전하게 로그아웃 및 잠금 처리되었습니다.');
       }
     },
-    [currentYearFallback, showToast]
+    [currentYearFallback, currentMonthFallback, showToast]
   );
 
   // Automatically lock whenever the user leaves/backgrounds the app or tab
@@ -295,7 +578,7 @@ export default function App() {
       if (document.visibilityState === 'hidden') {
         lockAppNow(
           '앱에서 빠져나가 보안을 위해 자동 잠금되었습니다. 비밀번호를 다시 입력해 주세요.',
-          false
+          { showLockToast: false, purgeLocalCache: false }
         );
       }
     };
@@ -303,7 +586,7 @@ export default function App() {
     const handlePageHide = () => {
       lockAppNow(
         '앱에서 빠져나가 보안을 위해 자동 잠금되었습니다. 비밀번호를 다시 입력해 주세요.',
-        false
+        { showLockToast: false, purgeLocalCache: false }
       );
     };
 
@@ -330,35 +613,61 @@ export default function App() {
       setApiConfig(nextConfig);
       setLockNotice('');
       setAuthState('authenticated');
-      void bootstrapData(nextConfig, undefined, pingYears);
+      void runFastBootstrap(nextConfig, {
+        useCache: true,
+        preloadedYears: pingYears,
+      });
     },
-    [bootstrapData]
+    [runFastBootstrap]
   );
 
+  // Explicit logout/lock MUST remove both auth tokens AND `moneybook_cache_v1`
   const handleLogoutLock = useCallback(() => {
-    lockAppNow('', true);
+    lockAppNow('', { showLockToast: true, purgeLocalCache: true });
   }, [lockAppNow]);
 
+  // Memory-cached year loader: skips network request if full year is already cached
   const loadYearIfNeeded = useCallback(
     async (year: string, force = false) => {
       if (!hasApiConfig(apiConfig)) return;
-      if (!force && txCacheRef.current[year]) return;
+      if (!force && loadedFullYearsRef.current[year]) return;
 
-      setLoading(true);
+      const epoch = sessionEpochRef.current;
+      const hasExistingRows =
+        Array.isArray(txCacheRef.current[year]) &&
+        txCacheRef.current[year].length > 0;
+
+      if (!hasExistingRows) {
+        setYearLoading(true);
+      }
+      beginSync();
       try {
         const data = await apiGetTransactions(apiConfig, year);
-        setTxCache((prev) => ({ ...prev, [year]: data }));
+        if (epoch !== sessionEpochRef.current) return;
+        const merged = mergeFetchedTransactionsWithPending(
+          year,
+          data,
+          pendingAddedTxRef.current,
+          pendingUpdatedTxRef.current,
+          pendingDeletedTxIdsRef.current
+        );
+        setTxCache((prev) => ({ ...prev, [year]: merged }));
+        setLoadedFullYears((prev) => ({ ...prev, [year]: true }));
       } catch (err) {
+        if (epoch !== sessionEpochRef.current) return;
         showToast(
           'error',
           `${year}년 거래내역 조회 실패`,
           err instanceof Error ? err.message : '오류가 발생했습니다.'
         );
       } finally {
-        setLoading(false);
+        if (epoch === sessionEpochRef.current) {
+          setYearLoading(false);
+        }
+        endSync();
       }
     },
-    [apiConfig, showToast]
+    [apiConfig, beginSync, endSync, showToast]
   );
 
   const handleYearChange = useCallback(
@@ -371,50 +680,73 @@ export default function App() {
 
   const handleRefreshCurrent = useCallback(async () => {
     if (!hasApiConfig(apiConfig)) return;
-    setLoading(true);
+    const epoch = sessionEpochRef.current;
+    const monthForReq =
+      typeof selectedMonth === 'number' ? selectedMonth : currentMonthFallback;
+    beginSync();
     try {
-      const [txData, sumData, mData, fetchedYears, loanData, tplData] =
-        await Promise.all([
-          apiGetTransactions(apiConfig, selectedYear),
-          apiGetSummary(apiConfig),
-          apiGetMeta(apiConfig),
-          apiGetYears(apiConfig),
-          apiGetLoans(apiConfig).catch(() => loans),
-          apiGetTemplates(apiConfig).catch(() => templates),
-        ]);
-      if (fetchedYears.length > 0) setYears(fetchedYears);
-      setTxCache((prev) => ({ ...prev, [selectedYear]: txData }));
-      setSummaryRows(sumData);
-      setMetaRows(mData);
-      setLoans(loanData);
-      setTemplates(tplData);
+      const res = await apiBootstrap(apiConfig, selectedYear, monthForReq);
+      if (epoch !== sessionEpochRef.current) return;
+
+      if (res.years.length > 0) setYears(res.years);
+      setSummaryRows(res.summary);
+      setMetaRows(res.meta);
+      setTemplates(res.templates);
+
+      const fullYearRows = await apiGetTransactions(apiConfig, selectedYear);
+      if (epoch !== sessionEpochRef.current) return;
+      const merged = mergeFetchedTransactionsWithPending(
+        selectedYear,
+        fullYearRows,
+        pendingAddedTxRef.current,
+        pendingUpdatedTxRef.current,
+        pendingDeletedTxIdsRef.current
+      );
+      setTxCache((prev) => ({ ...prev, [selectedYear]: merged }));
+      setLoadedFullYears((prev) => ({ ...prev, [selectedYear]: true }));
+
+      try {
+        const loanData = await apiGetLoans(apiConfig);
+        if (epoch === sessionEpochRef.current) {
+          setLoans(loanData);
+        }
+      } catch {
+        // Non-fatal
+      }
+
       showToast('success', '최신 데이터를 불러왔습니다.');
     } catch (err) {
+      if (epoch !== sessionEpochRef.current) return;
       showToast(
         'error',
         '새로고침 실패',
         err instanceof Error ? err.message : '오류가 발생했습니다.'
       );
     } finally {
-      setLoading(false);
+      endSync();
     }
-  }, [apiConfig, selectedYear, loans, templates, showToast]);
+  }, [apiConfig, selectedYear, selectedMonth, currentMonthFallback, beginSync, endSync, showToast]);
 
   const refreshSummaryAndMetaBackground = useCallback(async () => {
     if (!hasApiConfig(apiConfig)) return;
+    const epoch = sessionEpochRef.current;
+    beginSync();
     try {
       const [sumData, mData] = await Promise.all([
         apiGetSummary(apiConfig),
         apiGetMeta(apiConfig),
       ]);
+      if (epoch !== sessionEpochRef.current) return;
       setSummaryRows(sumData);
       setMetaRows(mData);
     } catch {
       // Non-blocking background sync
+    } finally {
+      endSync();
     }
-  }, [apiConfig]);
+  }, [apiConfig, beginSync, endSync]);
 
-  // --- Transaction CRUD handlers ---
+  // --- Optimistic Transaction CRUD handlers ---
   const handleOpenAddModal = useCallback((defaultDate?: string) => {
     setEditingTx(null);
     setModalDefaultDate(defaultDate);
@@ -428,45 +760,79 @@ export default function App() {
   }, []);
 
   const handleSaveTransaction = useCallback(
-    async ({
+    ({
       isEdit,
       oldYear,
       oldLoanId,
+      oldTransaction,
       row,
     }: {
       isEdit: boolean;
       oldYear?: string;
       oldLoanId?: string;
+      oldTransaction?: Transaction;
       row: TransactionDraft;
     }) => {
       if (!hasApiConfig(apiConfig)) {
-        throw new Error('인증 정보가 유효하지 않습니다. 다시 로그인해 주세요.');
+        showToast('error', '인증 정보가 유효하지 않습니다. 다시 로그인해 주세요.');
+        return;
       }
 
+      const epoch = sessionEpochRef.current;
       const targetYear = getYearFromDate(row.날짜);
       const involvesLoan = Boolean(row.loan_id || oldLoanId);
 
       if (isEdit && row.id) {
         const prevYear = oldYear || targetYear;
-        const saved = await apiUpdateTransaction(
-          apiConfig,
-          prevYear,
-          row as Transaction
-        );
+        const prevTx =
+          oldTransaction ||
+          txCacheRef.current[prevYear]?.find((t) => t.id === row.id);
 
+        const optimisticTx: Transaction = {
+          id: row.id,
+          구분: row.구분,
+          날짜: row.날짜,
+          사용처: row.사용처,
+          내역: row.내역,
+          금액: row.금액,
+          현금: row.현금,
+          카드: row.카드,
+          통장: row.통장,
+          카드분류: row.카드분류,
+          분류: row.분류,
+          대분류: row.대분류,
+          소분류: row.소분류,
+          태그: row.태그,
+          낭비: row.낭비,
+          dedup_key: row.dedup_key || prevTx?.dedup_key || '',
+          ...(row.loan_id ? { loan_id: row.loan_id } : {}),
+        };
+
+        // 1. Optimistic local state update (transactions + summary)
+        pendingUpdatedTxRef.current.set(optimisticTx.id, optimisticTx);
         setTxCache((prev) => {
           const next = { ...prev };
           if (prevYear !== targetYear && next[prevYear]) {
-            next[prevYear] = next[prevYear].filter((t) => t.id !== saved.id);
+            next[prevYear] = next[prevYear].filter((t) => t.id !== optimisticTx.id);
           }
           if (next[targetYear]) {
-            const exists = next[targetYear].some((t) => t.id === saved.id);
+            const exists = next[targetYear].some((t) => t.id === optimisticTx.id);
             next[targetYear] = exists
-              ? next[targetYear].map((t) => (t.id === saved.id ? saved : t))
-              : [saved, ...next[targetYear]];
+              ? next[targetYear].map((t) =>
+                  t.id === optimisticTx.id ? optimisticTx : t
+                )
+              : [optimisticTx, ...next[targetYear]];
+          } else if (targetYear === selectedYear) {
+            next[targetYear] = [optimisticTx];
           }
           return next;
         });
+
+        if (prevTx) {
+          setSummaryRows((prev) =>
+            applyTransactionsDeltaToSummary(prev, [optimisticTx], [prevTx])
+          );
+        }
 
         setYears((prev) =>
           prev.includes(targetYear)
@@ -474,39 +840,188 @@ export default function App() {
             : [...prev, targetYear].sort((a, b) => b.localeCompare(a))
         );
 
-        showToast('success', '거래내역이 수정되었습니다.');
-      } else {
-        const created = await apiAddTransaction(apiConfig, row);
+        // 2. Non-blocking background POST
+        const toastId = showToast('loading', '저장 중...', undefined, {
+          persist: true,
+        });
+        beginSync();
 
+        void (async () => {
+          try {
+            const saved = await apiUpdateTransaction(
+              apiConfig,
+              prevYear,
+              optimisticTx
+            );
+            pendingUpdatedTxRef.current.delete(optimisticTx.id);
+            if (epoch !== sessionEpochRef.current) return;
+
+            setTxCache((prev) => {
+              const next = { ...prev };
+              if (next[targetYear]) {
+                next[targetYear] = next[targetYear].map((t) =>
+                  t.id === optimisticTx.id ? saved : t
+                );
+              }
+              return next;
+            });
+
+            updateToast(toastId, 'success', '저장 완료');
+            if (involvesLoan) {
+              void refreshLoans(apiConfig, true);
+            }
+          } catch (err) {
+            pendingUpdatedTxRef.current.delete(optimisticTx.id);
+            if (epoch !== sessionEpochRef.current) return;
+
+            // Exact rollback to prevTx
+            if (prevTx) {
+              setTxCache((prev) => {
+                const next = { ...prev };
+                if (prevYear !== targetYear && next[targetYear]) {
+                  next[targetYear] = next[targetYear].filter(
+                    (t) => t.id !== optimisticTx.id
+                  );
+                }
+                if (next[prevYear]) {
+                  const exists = next[prevYear].some((t) => t.id === prevTx.id);
+                  next[prevYear] = exists
+                    ? next[prevYear].map((t) => (t.id === prevTx.id ? prevTx : t))
+                    : [prevTx, ...next[prevYear]];
+                }
+                return next;
+              });
+              setSummaryRows((prev) =>
+                applyTransactionsDeltaToSummary(prev, [prevTx], [optimisticTx])
+              );
+            }
+
+            updateToast(
+              toastId,
+              'error',
+              '거래 수정 실패',
+              err instanceof Error
+                ? `${err.message} (이전 내용으로 복구되었습니다)`
+                : '이전 내용으로 복구되었습니다.',
+              5000
+            );
+          } finally {
+            endSync();
+          }
+        })();
+      } else {
+        // Optimistic Add with pre-generated client UUID
+        const clientId = row.id || generateClientUUID();
+        const optimisticTx: Transaction = {
+          id: clientId,
+          구분: row.구분,
+          날짜: row.날짜,
+          사용처: row.사용처,
+          내역: row.내역,
+          금액: row.금액,
+          현금: row.현금,
+          카드: row.카드,
+          통장: row.통장,
+          카드분류: row.카드분류,
+          분류: row.분류,
+          대분류: row.대분류,
+          소분류: row.소분류,
+          태그: row.태그,
+          낭비: row.낭비,
+          dedup_key: row.dedup_key || '',
+          ...(row.loan_id ? { loan_id: row.loan_id } : {}),
+        };
+
+        // 1. Optimistic local state update (transactions + summary)
+        pendingAddedTxRef.current.set(clientId, optimisticTx);
         setTxCache((prev) => {
           const next = { ...prev };
           if (next[targetYear]) {
-            next[targetYear] = [created, ...next[targetYear]];
+            next[targetYear] = [optimisticTx, ...next[targetYear]];
           } else if (targetYear === selectedYear) {
-            next[targetYear] = [created];
+            next[targetYear] = [optimisticTx];
           }
           return next;
         });
-
+        setSummaryRows((prev) =>
+          applyTransactionsDeltaToSummary(prev, [optimisticTx], [])
+        );
         setYears((prev) =>
           prev.includes(targetYear)
             ? prev
             : [...prev, targetYear].sort((a, b) => b.localeCompare(a))
         );
 
-        showToast('success', '새 거래가 추가되었습니다.');
-      }
+        // 2. Non-blocking background POST
+        const toastId = showToast('loading', '저장 중...', undefined, {
+          persist: true,
+        });
+        beginSync();
 
-      void refreshSummaryAndMetaBackground();
-      if (involvesLoan) {
-        void refreshLoans(undefined, true);
+        void (async () => {
+          try {
+            const created = await apiAddTransaction(apiConfig, {
+              ...row,
+              id: clientId,
+            });
+            pendingAddedTxRef.current.delete(clientId);
+            if (epoch !== sessionEpochRef.current) return;
+
+            // Reconcile server row (in case server normalized fields or returned its own id)
+            setTxCache((prev) => {
+              const next = { ...prev };
+              if (next[targetYear]) {
+                next[targetYear] = next[targetYear].map((t) =>
+                  t.id === clientId ? created : t
+                );
+              }
+              return next;
+            });
+
+            updateToast(toastId, 'success', '저장 완료');
+            if (involvesLoan) {
+              void refreshLoans(apiConfig, true);
+            }
+          } catch (err) {
+            pendingAddedTxRef.current.delete(clientId);
+            if (epoch !== sessionEpochRef.current) return;
+
+            // Rollback newly added item from transactions & summary
+            setTxCache((prev) => {
+              const next = { ...prev };
+              if (next[targetYear]) {
+                next[targetYear] = next[targetYear].filter(
+                  (t) => t.id !== clientId
+                );
+              }
+              return next;
+            });
+            setSummaryRows((prev) =>
+              applyTransactionsDeltaToSummary(prev, [], [optimisticTx])
+            );
+
+            updateToast(
+              toastId,
+              'error',
+              '거래 저장 실패',
+              err instanceof Error
+                ? `${err.message} (추가된 항목이 취소되었습니다)`
+                : '추가된 항목이 취소되었습니다.',
+              5000
+            );
+          } finally {
+            endSync();
+          }
+        })();
       }
     },
     [
       apiConfig,
       selectedYear,
       showToast,
-      refreshSummaryAndMetaBackground,
+      updateToast,
+      beginSync,
+      endSync,
       refreshLoans,
     ]
   );
@@ -519,28 +1034,70 @@ export default function App() {
         description: `${tx.날짜} · ${tx.사용처 || tx.내역 || tx.분류} (${tx.금액.toLocaleString('ko-KR')}원)\n삭제된 데이터는 구글 시트에서 영구적으로 제거됩니다.`,
         confirmLabel: '삭제',
         tone: 'danger',
-        onConfirm: async () => {
-          try {
-            await apiDeleteTransaction(apiConfig, yr, tx.id);
-            setTxCache((prev) => {
-              const next = { ...prev };
-              if (next[yr]) {
-                next[yr] = next[yr].filter((item) => item.id !== tx.id);
-              }
-              return next;
-            });
-            showToast('success', '거래내역이 삭제되었습니다.');
-            void refreshSummaryAndMetaBackground();
-            if (tx.loan_id) {
-              void refreshLoans(undefined, true);
+        onConfirm: () => {
+          const epoch = sessionEpochRef.current;
+
+          // 1. Optimistic local removal (transactions + summary)
+          pendingDeletedTxIdsRef.current.add(tx.id);
+          setTxCache((prev) => {
+            const next = { ...prev };
+            if (next[yr]) {
+              next[yr] = next[yr].filter((item) => item.id !== tx.id);
             }
-          } catch (err) {
-            showToast(
-              'error',
-              '삭제 실패',
-              err instanceof Error ? err.message : '거래 삭제 중 오류가 발생했습니다.'
-            );
-          }
+            return next;
+          });
+          setSummaryRows((prev) =>
+            applyTransactionsDeltaToSummary(prev, [], [tx])
+          );
+
+          // 2. Non-blocking background delete
+          const toastId = showToast('loading', '삭제 중...', undefined, {
+            persist: true,
+          });
+          beginSync();
+
+          void (async () => {
+            try {
+              await apiDeleteTransaction(apiConfig, yr, tx.id);
+              pendingDeletedTxIdsRef.current.delete(tx.id);
+              if (epoch !== sessionEpochRef.current) return;
+
+              updateToast(toastId, 'success', '삭제 완료');
+              if (tx.loan_id) {
+                void refreshLoans(apiConfig, true);
+              }
+            } catch (err) {
+              pendingDeletedTxIdsRef.current.delete(tx.id);
+              if (epoch !== sessionEpochRef.current) return;
+
+              // Rollback deletion
+              setTxCache((prev) => {
+                const next = { ...prev };
+                if (next[yr]) {
+                  const exists = next[yr].some((item) => item.id === tx.id);
+                  if (!exists) {
+                    next[yr] = [tx, ...next[yr]];
+                  }
+                }
+                return next;
+              });
+              setSummaryRows((prev) =>
+                applyTransactionsDeltaToSummary(prev, [tx], [])
+              );
+
+              updateToast(
+                toastId,
+                'error',
+                '삭제 실패',
+                err instanceof Error
+                  ? `${err.message} (거래내역이 복구되었습니다)`
+                  : '거래내역이 복구되었습니다.',
+                5000
+              );
+            } finally {
+              endSync();
+            }
+          })();
         },
       });
     },
@@ -548,12 +1105,14 @@ export default function App() {
       apiConfig,
       requestConfirm,
       showToast,
-      refreshSummaryAndMetaBackground,
+      updateToast,
+      beginSync,
+      endSync,
       refreshLoans,
     ]
   );
 
-  // --- Loan CRUD & Repayment handlers ---
+  // --- Loan CRUD & Optimistic Repayment handlers ---
   const handleSaveLoan = useCallback(
     async ({
       isEdit,
@@ -570,31 +1129,40 @@ export default function App() {
         throw new Error('인증 정보가 유효하지 않습니다.');
       }
 
-      if (isEdit) {
-        await apiUpdateLoan(apiConfig, loan);
-        showToast('success', '대출 정보가 수정되었습니다.');
-      } else {
-        await apiAddLoan(apiConfig, loan, recordIncome, incomeAccount);
-        showToast(
-          'success',
-          '새 대출이 등록되었습니다.',
-          recordIncome ? '대출 실행 금액이 수입 내역에도 자동 기록되었습니다.' : undefined
-        );
-      }
-
-      await refreshLoans(undefined, true);
-
-      if (!isEdit && recordIncome) {
-        const loanYear = getYearFromDate(loan.대출일자);
-        if (txCacheRef.current[loanYear] || loanYear === selectedYear) {
-          void loadYearIfNeeded(loanYear, true);
+      beginSync();
+      try {
+        if (isEdit) {
+          await apiUpdateLoan(apiConfig, loan);
+          showToast('success', '대출 정보가 수정되었습니다.');
+        } else {
+          await apiAddLoan(apiConfig, loan, recordIncome, incomeAccount);
+          showToast(
+            'success',
+            '새 대출이 등록되었습니다.',
+            recordIncome
+              ? '대출 실행 금액이 수입 내역에도 자동 기록되었습니다.'
+              : undefined
+          );
         }
-        void refreshSummaryAndMetaBackground();
+
+        void refreshLoans(apiConfig, true);
+
+        if (!isEdit && recordIncome) {
+          const loanYear = getYearFromDate(loan.대출일자);
+          if (txCacheRef.current[loanYear] || loanYear === selectedYear) {
+            void loadYearIfNeeded(loanYear, true);
+          }
+          void refreshSummaryAndMetaBackground();
+        }
+      } finally {
+        endSync();
       }
     },
     [
       apiConfig,
       selectedYear,
+      beginSync,
+      endSync,
       showToast,
       refreshLoans,
       loadYearIfNeeded,
@@ -609,75 +1177,248 @@ export default function App() {
         description: `[${loan.대출장소}] ${loan.대출명목}\n대출 목록에서 삭제됩니다. (이미 가계부에 기록된 과거 상환 거래내역은 유지됩니다.)`,
         confirmLabel: '삭제',
         tone: 'danger',
-        onConfirm: async () => {
-          try {
-            await apiDeleteLoan(apiConfig, loan.loan_id);
-            setLoans((prev) => prev.filter((item) => item.loan_id !== loan.loan_id));
-            showToast('success', '대출이 삭제되었습니다.');
-          } catch (err) {
-            showToast(
-              'error',
-              '대출 삭제 실패',
-              err instanceof Error ? err.message : '오류가 발생했습니다.'
-            );
-          }
+        onConfirm: () => {
+          const epoch = sessionEpochRef.current;
+          // Optimistic removal
+          setLoans((prev) => prev.filter((item) => item.loan_id !== loan.loan_id));
+          const toastId = showToast('loading', '삭제 중...', undefined, {
+            persist: true,
+          });
+          beginSync();
+
+          void (async () => {
+            try {
+              await apiDeleteLoan(apiConfig, loan.loan_id);
+              if (epoch !== sessionEpochRef.current) return;
+              updateToast(toastId, 'success', '대출이 삭제되었습니다.');
+            } catch (err) {
+              if (epoch !== sessionEpochRef.current) return;
+              setLoans((prev) => [loan, ...prev]);
+              updateToast(
+                toastId,
+                'error',
+                '대출 삭제 실패',
+                err instanceof Error ? err.message : '오류가 발생했습니다.',
+                5000
+              );
+            } finally {
+              endSync();
+            }
+          })();
         },
       });
     },
-    [apiConfig, requestConfirm, showToast]
+    [apiConfig, requestConfirm, showToast, updateToast, beginSync, endSync]
   );
 
   const handleSubmitRepayment = useCallback(
-    async (rows: TransactionDraft[]) => {
+    (rows: TransactionDraft[]) => {
       if (!hasApiConfig(apiConfig)) {
-        throw new Error('인증 정보가 유효하지 않습니다.');
+        showToast('error', '인증 정보가 유효하지 않습니다.');
+        return;
       }
       if (rows.length === 0) return;
 
-      await apiAddTransactions(apiConfig, rows);
+      const epoch = sessionEpochRef.current;
 
-      const affectedYears = [...new Set(rows.map((r) => getYearFromDate(r.날짜)))];
+      // Pre-generate client UUIDs for each repayment transaction (principal / interest)
+      const optimisticRows: Transaction[] = rows.map((row) => ({
+        id: row.id || generateClientUUID(),
+        구분: row.구분,
+        날짜: row.날짜,
+        사용처: row.사용처,
+        내역: row.내역,
+        금액: row.금액,
+        현금: row.현금,
+        카드: row.카드,
+        통장: row.통장,
+        카드분류: row.카드분류,
+        분류: row.분류,
+        대분류: row.대분류,
+        소분류: row.소분류,
+        태그: row.태그,
+        낭비: row.낭비,
+        dedup_key: row.dedup_key || '',
+        ...(row.loan_id ? { loan_id: row.loan_id } : {}),
+      }));
+
+      const affectedYears = [
+        ...new Set(optimisticRows.map((r) => getYearFromDate(r.날짜))),
+      ];
+
+      // 1. Optimistic local update (transactions + summary + years)
+      for (const tx of optimisticRows) {
+        pendingAddedTxRef.current.set(tx.id, tx);
+      }
+
+      setTxCache((prev) => {
+        const next = { ...prev };
+        for (const tx of optimisticRows) {
+          const yr = getYearFromDate(tx.날짜);
+          if (next[yr]) {
+            next[yr] = [tx, ...next[yr]];
+          } else if (yr === selectedYear) {
+            next[yr] = [tx];
+          }
+        }
+        return next;
+      });
+
+      setSummaryRows((prev) =>
+        applyTransactionsDeltaToSummary(prev, optimisticRows, [])
+      );
+
       setYears((prev) => {
         const merged = new Set([...prev, ...affectedYears]);
         return [...merged].sort((a, b) => b.localeCompare(a));
       });
 
-      await Promise.all([
-        refreshLoans(undefined, true),
-        ...affectedYears.map((yr) => loadYearIfNeeded(yr, true)),
-        refreshSummaryAndMetaBackground(),
-      ]);
+      // 2. Non-blocking background POST (`add_transactions`)
+      const toastId = showToast('loading', '저장 중...', undefined, {
+        persist: true,
+      });
+      beginSync();
 
-      showToast(
-        'success',
-        '상환 기록이 저장되었습니다.',
-        `지출 거래 ${rows.length}건 등록 및 대출 잔액이 반영되었습니다.`
-      );
+      void (async () => {
+        try {
+          const created = await apiAddTransactions(apiConfig, optimisticRows);
+          for (const tx of optimisticRows) {
+            pendingAddedTxRef.current.delete(tx.id);
+          }
+          if (epoch !== sessionEpochRef.current) return;
+
+          // Reconcile returned server rows if present
+          if (created.length === optimisticRows.length) {
+            const mapByClientId = new Map<string, Transaction>();
+            optimisticRows.forEach((opt, i) => {
+              mapByClientId.set(opt.id, created[i]);
+            });
+            setTxCache((prev) => {
+              const next = { ...prev };
+              for (const yr of affectedYears) {
+                if (next[yr]) {
+                  next[yr] = next[yr].map(
+                    (t) => mapByClientId.get(t.id) || t
+                  );
+                }
+              }
+              return next;
+            });
+          }
+
+          updateToast(
+            toastId,
+            'success',
+            '저장 완료',
+            `상환 지출 ${optimisticRows.length}건이 기록되었습니다.`
+          );
+
+          // Sync loan balance silently ONLY after server confirms save
+          void refreshLoans(apiConfig, true);
+        } catch (err) {
+          for (const tx of optimisticRows) {
+            pendingAddedTxRef.current.delete(tx.id);
+          }
+          if (epoch !== sessionEpochRef.current) return;
+
+          // Rollback added rows
+          const addedIds = new Set(optimisticRows.map((t) => t.id));
+          setTxCache((prev) => {
+            const next = { ...prev };
+            for (const yr of affectedYears) {
+              if (next[yr]) {
+                next[yr] = next[yr].filter((t) => !addedIds.has(t.id));
+              }
+            }
+            return next;
+          });
+          setSummaryRows((prev) =>
+            applyTransactionsDeltaToSummary(prev, [], optimisticRows)
+          );
+
+          updateToast(
+            toastId,
+            'error',
+            '상환 기록 저장 실패',
+            err instanceof Error
+              ? `${err.message} (기록이 취소되었습니다)`
+              : '기록이 취소되었습니다.',
+            5000
+          );
+        } finally {
+          endSync();
+        }
+      })();
     },
     [
       apiConfig,
-      refreshLoans,
-      loadYearIfNeeded,
-      refreshSummaryAndMetaBackground,
+      selectedYear,
       showToast,
+      updateToast,
+      beginSync,
+      endSync,
+      refreshLoans,
     ]
   );
 
-  // --- Template CRUD handlers ---
+  // --- Optimistic Template CRUD handlers ---
   const handleAddTemplate = useCallback(
-    async (draft: TemplateDraft) => {
+    (draft: TemplateDraft) => {
       if (!hasApiConfig(apiConfig)) {
-        throw new Error('인증 정보가 유효하지 않습니다.');
+        showToast('error', '인증 정보가 유효하지 않습니다.');
+        return;
       }
-      const created = await apiAddTemplate(apiConfig, draft);
-      setTemplates((prev) => [created, ...prev]);
-      showToast(
-        'success',
-        '자주 쓰는 내역이 저장되었습니다.',
-        `'${created.템플릿명}' 템플릿을 이제 PC·모바일 어디서든 불러올 수 있습니다.`
-      );
+
+      const epoch = sessionEpochRef.current;
+      const tempId = generateClientUUID();
+      const optimisticTpl: Template = {
+        template_id: tempId,
+        ...draft,
+      };
+
+      // 1. Optimistic local insert
+      setTemplates((prev) => [optimisticTpl, ...prev]);
+
+      // 2. Non-blocking background POST
+      const toastId = showToast('loading', '저장 중...', undefined, {
+        persist: true,
+      });
+      beginSync();
+
+      void (async () => {
+        try {
+          const created = await apiAddTemplate(apiConfig, draft);
+          if (epoch !== sessionEpochRef.current) return;
+
+          setTemplates((prev) =>
+            prev.map((item) => (item.template_id === tempId ? created : item))
+          );
+          updateToast(
+            toastId,
+            'success',
+            '저장 완료',
+            `'${created.템플릿명}' 템플릿이 저장되었습니다.`
+          );
+        } catch (err) {
+          if (epoch !== sessionEpochRef.current) return;
+
+          // Rollback
+          setTemplates((prev) =>
+            prev.filter((item) => item.template_id !== tempId)
+          );
+          updateToast(
+            toastId,
+            'error',
+            '템플릿 저장 실패',
+            err instanceof Error ? err.message : '오류가 발생했습니다.',
+            5000
+          );
+        } finally {
+          endSync();
+        }
+      })();
     },
-    [apiConfig, showToast]
+    [apiConfig, showToast, updateToast, beginSync, endSync]
   );
 
   const handleDeleteTemplate = useCallback(
@@ -687,64 +1428,104 @@ export default function App() {
         description: `'${tpl.템플릿명}' 템플릿이 구글 시트에서 삭제됩니다.`,
         confirmLabel: '삭제',
         tone: 'danger',
-        onConfirm: async () => {
-          try {
-            await apiDeleteTemplate(apiConfig, tpl.template_id);
-            setTemplates((prev) =>
-              prev.filter((item) => item.template_id !== tpl.template_id)
-            );
-            showToast('success', '템플릿이 삭제되었습니다.');
-          } catch (err) {
-            showToast(
-              'error',
-              '템플릿 삭제 실패',
-              err instanceof Error ? err.message : '오류가 발생했습니다.'
-            );
-          }
+        onConfirm: () => {
+          const epoch = sessionEpochRef.current;
+
+          // 1. Optimistic local removal
+          setTemplates((prev) =>
+            prev.filter((item) => item.template_id !== tpl.template_id)
+          );
+
+          // 2. Non-blocking background POST
+          const toastId = showToast('loading', '삭제 중...', undefined, {
+            persist: true,
+          });
+          beginSync();
+
+          void (async () => {
+            try {
+              await apiDeleteTemplate(apiConfig, tpl.template_id);
+              if (epoch !== sessionEpochRef.current) return;
+              updateToast(toastId, 'success', '템플릿이 삭제되었습니다.');
+            } catch (err) {
+              if (epoch !== sessionEpochRef.current) return;
+
+              // Rollback
+              setTemplates((prev) => [tpl, ...prev]);
+              updateToast(
+                toastId,
+                'error',
+                '템플릿 삭제 실패',
+                err instanceof Error ? err.message : '오류가 발생했습니다.',
+                5000
+              );
+            } finally {
+              endSync();
+            }
+          })();
         },
       });
     },
-    [apiConfig, requestConfirm, showToast]
+    [apiConfig, requestConfirm, showToast, updateToast, beginSync, endSync]
   );
 
   // --- Settings callbacks ---
   const handleConfigSaved = useCallback(
     async (nextConfig: ApiConfig) => {
+      clearLedgerCache();
       setApiConfig(nextConfig);
-      await bootstrapData(nextConfig);
+      await runFastBootstrap(nextConfig, { useCache: false });
     },
-    [bootstrapData]
+    [runFastBootstrap]
   );
 
   const handleConfigCleared = useCallback(() => {
+    sessionEpochRef.current += 1;
+    cacheReadyRef.current = false;
+    clearAuthTokens();
+    clearLedgerCache();
     setApiConfig({ url: DEFAULT_GAS_URL, token: '' });
     setTxCache({});
+    setLoadedFullYears({});
     setSummaryRows([]);
     setMetaRows([]);
     setLoans([]);
     setTemplates([]);
     setYears([currentYearFallback]);
     setSelectedYear(currentYearFallback);
+    setSelectedMonth(currentMonthFallback);
+    setInitialBlockingLoading(false);
+    setSyncCount(0);
     setAuthState('locked');
-  }, [currentYearFallback]);
+  }, [currentYearFallback, currentMonthFallback]);
 
   const handleDataMutated = useCallback(
     async (options?: { reloadYears?: boolean; clearCache?: boolean }) => {
       if (!hasApiConfig(apiConfig)) return;
       if (options?.clearCache) {
-        await bootstrapData(apiConfig, selectedYear);
+        clearLedgerCache();
+        setLoadedFullYears({});
+        await runFastBootstrap(apiConfig, {
+          preferredYear: selectedYear,
+          useCache: false,
+        });
         return;
       }
-      const [sumData, mData, fetchedYears] = await Promise.all([
-        apiGetSummary(apiConfig),
-        apiGetMeta(apiConfig),
-        options?.reloadYears ? apiGetYears(apiConfig) : Promise.resolve(years),
-      ]);
-      if (fetchedYears.length > 0) setYears(fetchedYears);
-      setSummaryRows(sumData);
-      setMetaRows(mData);
+      beginSync();
+      try {
+        const [sumData, mData, fetchedYears] = await Promise.all([
+          apiGetSummary(apiConfig),
+          apiGetMeta(apiConfig),
+          options?.reloadYears ? apiGetYears(apiConfig) : Promise.resolve(years),
+        ]);
+        if (fetchedYears.length > 0) setYears(fetchedYears);
+        setSummaryRows(sumData);
+        setMetaRows(mData);
+      } finally {
+        endSync();
+      }
     },
-    [apiConfig, bootstrapData, selectedYear, years]
+    [apiConfig, runFastBootstrap, selectedYear, years, beginSync, endSync]
   );
 
   // --- Security Auth Gate: Never render internal UI while locked ---
@@ -761,8 +1542,32 @@ export default function App() {
     );
   }
 
+  // Full-screen blocking loading screen ONLY on first login when no local cache exists
+  if (initialBlockingLoading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
+        <div className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl shadow-sm p-8 text-center">
+          <div className="w-12 h-12 rounded-2xl bg-slate-900 text-white flex items-center justify-center mx-auto mb-4">
+            <Wallet className="w-5 h-5" />
+          </div>
+          <div className="inline-flex items-center justify-center gap-2 text-sm font-semibold text-slate-900">
+            <Loader2 className="w-4 h-4 text-blue-600 animate-spin" />
+            <span>가계부 데이터를 불러오는 중...</span>
+          </div>
+          <p className="mt-2 text-xs text-slate-500">
+            이번 달 핵심 데이터를 우선 로딩하고 있습니다.
+          </p>
+        </div>
+        <OfflineIndicator />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </div>
+    );
+  }
+
   const isConfigured = hasApiConfig(apiConfig);
+  const isSyncing = syncCount > 0;
   const currentTransactions = txCache[selectedYear] || [];
+  const isCurrentYearFullLoaded = Boolean(loadedFullYears[selectedYear]);
   const activeTabMeta =
     NAV_ITEMS.find((item) => item.id === activeTab) || NAV_ITEMS[0];
 
@@ -824,7 +1629,7 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 lg:pl-64 pb-20 lg:pb-0">
         {/* Top Bar */}
-        <header className="sticky top-0 z-20 h-14 lg:h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-20 h-14 lg:h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0 lg:hidden">
               <Wallet className="w-3.5 h-3.5" />
@@ -835,6 +1640,18 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {/* Non-blocking background sync / save badge */}
+            {isSyncing && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200/80 text-[11px] sm:text-xs font-medium text-slate-600 whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-blue-600 animate-spin shrink-0" />
+                <span>동기화 중</span>
+              </div>
+            )}
+
             <div className="lg:hidden">
               <PWAInstallButton variant="header" />
             </div>
@@ -842,7 +1659,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleOpenAddModal()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
               <span>거래 추가</span>
@@ -871,7 +1688,8 @@ export default function App() {
               transactions={currentTransactions}
               summaryRows={summaryRows}
               metaRows={metaRows}
-              loading={loading}
+              loading={yearLoading}
+              isFullYearLoaded={isCurrentYearFullLoaded}
               isConfigured={isConfigured}
               onYearChange={handleYearChange}
               onMonthChange={setSelectedMonth}
@@ -890,7 +1708,7 @@ export default function App() {
               selectedYear={selectedYear}
               transactions={currentTransactions}
               metaRows={metaRows}
-              loading={loading}
+              loading={yearLoading}
               isConfigured={isConfigured}
               initialMajorFilter={pendingMajorFilter}
               onClearInitialMajorFilter={() => setPendingMajorFilter('')}
@@ -907,7 +1725,7 @@ export default function App() {
               years={years}
               selectedYear={selectedYear}
               transactions={currentTransactions}
-              loading={loading}
+              loading={yearLoading}
               isConfigured={isConfigured}
               onYearChange={handleYearChange}
               onAddTransactionForDate={(dateISO) => handleOpenAddModal(dateISO)}
@@ -920,7 +1738,7 @@ export default function App() {
           {activeTab === 'loans' && (
             <LoansTab
               loans={loans}
-              loading={loansLoading}
+              loading={loansLoading && loans.length === 0}
               metaRows={metaRows}
               transactions={currentTransactions}
               onRefreshLoans={() => refreshLoans(undefined, false)}

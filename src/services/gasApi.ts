@@ -1,5 +1,6 @@
 import {
   ApiConfig,
+  BootstrapResponse,
   BudgetItem,
   LoanInput,
   LoanWithStats,
@@ -17,6 +18,7 @@ import {
   normalizeTemplate,
   normalizeTransaction,
 } from '../utils/format';
+import { clearLedgerCache } from './ledgerCache';
 
 export const DEFAULT_GAS_URL =
   'https://script.google.com/macros/s/AKfycbzdttTQ2kppw17fbYEGakLkBanh5Txwc3x7v7zDLJVFUhOcftMHeSmGANAcb7nb1O4Y_A/exec';
@@ -65,6 +67,7 @@ export function saveApiConfig(config: ApiConfig): void {
 
 export function clearApiConfig(): void {
   clearAuthTokens();
+  clearLedgerCache();
   try {
     localStorage.removeItem(STORAGE_URL_KEY);
   } catch {
@@ -186,6 +189,58 @@ export async function apiPing(config: ApiConfig): Promise<PingResponse> {
     ok: true,
     message: res.message || '구글 시트 API 연결 성공',
     years,
+  };
+}
+
+export async function apiBootstrap(
+  config: ApiConfig,
+  year: string,
+  month: number | string
+): Promise<BootstrapResponse> {
+  const paddedMonth = String(month).padStart(2, '0');
+  const res = await gasGet<{
+    ok: boolean;
+    years?: unknown[];
+    activeYear?: unknown;
+    activeMonth?: unknown;
+    monthTransactions?: Record<string, unknown>[];
+    summary?: Record<string, unknown>[];
+    meta?: Record<string, unknown>[];
+    templates?: Record<string, unknown>[];
+  }>(config, {
+    action: 'bootstrap',
+    year: String(year),
+    month: paddedMonth,
+  });
+
+  const years = Array.isArray(res.years)
+    ? [...new Set(res.years.map(String))].sort((a, b) => b.localeCompare(a))
+    : [];
+
+  const activeYear = res.activeYear
+    ? String(res.activeYear)
+    : years[0] || String(year);
+  const activeMonth = res.activeMonth
+    ? String(res.activeMonth).padStart(2, '0')
+    : paddedMonth;
+
+  return {
+    ok: true,
+    years,
+    activeYear,
+    activeMonth,
+    monthTransactions: Array.isArray(res.monthTransactions)
+      ? res.monthTransactions.map((row, idx) => normalizeTransaction(row, idx))
+      : [],
+    summary: Array.isArray(res.summary)
+      ? res.summary.map((row) => normalizeSummaryRow(row))
+      : [],
+    meta: Array.isArray(res.meta)
+      ? res.meta.map((row) => normalizeMetaRow(row))
+      : [],
+    templates: Array.isArray(res.templates)
+      ? res.templates.map((row, idx) => normalizeTemplate(row, idx))
+      : [],
   };
 }
 

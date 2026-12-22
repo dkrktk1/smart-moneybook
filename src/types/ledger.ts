@@ -133,13 +133,24 @@ export interface ApiConfig {
 
 export type TabId = 'dashboard' | 'transactions' | 'calendar' | 'loans' | 'settings';
 
-export type ToastVariant = 'success' | 'error' | 'info' | 'warning';
+export type ToastVariant = 'success' | 'error' | 'info' | 'warning' | 'loading';
 
 export interface ToastMessage {
   id: string;
   variant: ToastVariant;
   title: string;
   description?: string;
+}
+
+export interface BootstrapResponse {
+  ok: boolean;
+  years: string[];
+  activeYear: string;
+  activeMonth: string;
+  monthTransactions: Transaction[];
+  summary: SummaryRow[];
+  meta: MetaRow[];
+  templates: Template[];
 }
 
 export interface ConfirmModalState {

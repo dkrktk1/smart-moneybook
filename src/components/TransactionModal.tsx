@@ -32,9 +32,10 @@ interface TransactionModalProps {
     isEdit: boolean;
     oldYear?: string;
     oldLoanId?: string;
+    oldTransaction?: Transaction;
     row: TransactionDraft;
-  }) => Promise<void>;
-  onAddTemplate: (template: TemplateDraft) => Promise<void>;
+  }) => Promise<void> | void;
+  onAddTemplate: (template: TemplateDraft) => Promise<void> | void;
   onDeleteTemplate: (template: Template) => void;
 }
 
@@ -542,6 +543,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           ? getYearFromDate(editingTransaction.날짜)
           : undefined,
         oldLoanId: editingTransaction?.loan_id,
+        oldTransaction: editingTransaction || undefined,
         row: draft,
       });
       onClose();

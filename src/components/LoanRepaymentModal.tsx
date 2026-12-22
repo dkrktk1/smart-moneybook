@@ -8,7 +8,7 @@ interface LoanRepaymentModalProps {
   loan: LoanWithStats | null;
   bankOptions: string[];
   onClose: () => void;
-  onSubmitRepayment: (rows: TransactionDraft[]) => Promise<void>;
+  onSubmitRepayment: (rows: TransactionDraft[]) => Promise<void> | void;
 }
 
 export const LoanRepaymentModal: React.FC<LoanRepaymentModalProps> = ({
