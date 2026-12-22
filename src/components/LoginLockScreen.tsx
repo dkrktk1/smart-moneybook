@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Lock,
   Eye,
@@ -12,8 +12,8 @@ import {
 import {
   DEFAULT_GAS_URL,
   apiPing,
+  clearAuthTokens,
   loadGasUrl,
-  saveAuthToken,
   saveGasUrl,
 } from '../services/gasApi';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -23,7 +23,6 @@ interface LoginLockScreenProps {
   onUnlocked: (payload: {
     url: string;
     token: string;
-    remember: boolean;
     years: string[];
   }) => void;
 }
@@ -34,11 +33,14 @@ export const LoginLockScreen: React.FC<LoginLockScreenProps> = ({
 }) => {
   const [token, setToken] = useState('');
   const [showToken, setShowToken] = useState(false);
-  const [rememberMe, setRememberMe] = useState(true);
   const [url, setUrl] = useState(() => loadGasUrl());
   const [showUrlConfig, setShowUrlConfig] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [errorMessage, setErrorMessage] = useState(initialNotice || '');
+  const [errorMessage, setErrorMessage] = useState('');
+
+  useEffect(() => {
+    clearAuthTokens();
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -61,12 +63,11 @@ export const LoginLockScreen: React.FC<LoginLockScreenProps> = ({
       }
 
       saveGasUrl(targetUrl);
-      saveAuthToken(trimmedToken, rememberMe);
+      clearAuthTokens();
 
       onUnlocked({
         url: targetUrl,
         token: trimmedToken,
-        remember: rememberMe,
         years: res.years,
       });
     } catch (err) {
@@ -92,11 +93,20 @@ export const LoginLockScreen: React.FC<LoginLockScreenProps> = ({
             스마트 가계부
           </h1>
           <p className="mt-1.5 text-sm text-slate-500">
-            개인 금융 데이터를 보호하기 위해 잠금 해제해 주세요.
+            접속 시마다 비밀번호를 입력해 잠금을 해제해 주세요.
           </p>
         </div>
 
         <form onSubmit={handleSubmit} className="p-7 space-y-5">
+          {initialNotice && !errorMessage && (
+            <div
+              role="status"
+              className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed"
+            >
+              {initialNotice}
+            </div>
+          )}
+
           <div>
             <label
               htmlFor="login-pin"
@@ -115,7 +125,7 @@ export const LoginLockScreen: React.FC<LoginLockScreenProps> = ({
                 }}
                 placeholder="API 비밀번호를 입력하세요"
                 autoFocus
-                autoComplete="current-password"
+                autoComplete="off"
                 disabled={submitting}
                 className="w-full h-11 pl-3.5 pr-11 text-sm text-slate-900 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-colors disabled:bg-slate-50"
               />
@@ -133,23 +143,10 @@ export const LoginLockScreen: React.FC<LoginLockScreenProps> = ({
                 )}
               </button>
             </div>
+            <p className="mt-2 text-[11px] text-slate-400">
+              보안을 위해 비밀번호는 저장되지 않으며, 앱에서 빠져나가면 자동으로 잠금됩니다.
+            </p>
           </div>
-
-          <label className="flex items-start gap-2.5 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={rememberMe}
-              onChange={(e) => setRememberMe(e.target.checked)}
-              disabled={submitting}
-              className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-            />
-            <span className="text-xs leading-relaxed text-slate-600">
-              <strong className="font-semibold text-slate-800 block">
-                로그인 유지
-              </strong>
-              체크 해제 시 공용 PC 모드로 동작하며, 브라우저 탭을 닫으면 자동 잠금됩니다.
-            </span>
-          </label>
 
           {errorMessage && (
             <div

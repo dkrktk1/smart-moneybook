@@ -1,14 +1,20 @@
 import {
   ApiConfig,
   BudgetItem,
+  LoanInput,
+  LoanWithStats,
   MetaRow,
   SummaryRow,
+  Template,
+  TemplateDraft,
   Transaction,
   TransactionDraft,
 } from '../types/ledger';
 import {
+  normalizeLoanWithStats,
   normalizeMetaRow,
   normalizeSummaryRow,
+  normalizeTemplate,
   normalizeTransaction,
 } from '../utils/format';
 
@@ -36,33 +42,6 @@ export function saveGasUrl(url: string): void {
   }
 }
 
-export function loadStoredToken(): { token: string; remember: boolean } {
-  try {
-    const localToken = (localStorage.getItem(STORAGE_TOKEN_KEY) || '').trim();
-    if (localToken) {
-      return { token: localToken, remember: true };
-    }
-    const sessionToken = (sessionStorage.getItem(STORAGE_TOKEN_KEY) || '').trim();
-    if (sessionToken) {
-      return { token: sessionToken, remember: false };
-    }
-  } catch {
-    // Ignore storage access errors
-  }
-  return { token: '', remember: false };
-}
-
-export function saveAuthToken(token: string, remember: boolean): void {
-  const trimmed = token.trim();
-  if (remember) {
-    localStorage.setItem(STORAGE_TOKEN_KEY, trimmed);
-    sessionStorage.removeItem(STORAGE_TOKEN_KEY);
-  } else {
-    sessionStorage.setItem(STORAGE_TOKEN_KEY, trimmed);
-    localStorage.removeItem(STORAGE_TOKEN_KEY);
-  }
-}
-
 export function clearAuthTokens(): void {
   try {
     localStorage.removeItem(STORAGE_TOKEN_KEY);
@@ -75,15 +54,13 @@ export function clearAuthTokens(): void {
 export function loadApiConfig(): ApiConfig {
   return {
     url: loadGasUrl(),
-    token: loadStoredToken().token,
+    token: '',
   };
 }
 
-export function saveApiConfig(config: ApiConfig, remember?: boolean): void {
+export function saveApiConfig(config: ApiConfig): void {
   saveGasUrl(config.url);
-  const useRemember =
-    typeof remember === 'boolean' ? remember : loadStoredToken().remember;
-  saveAuthToken(config.token, useRemember);
+  clearAuthTokens();
 }
 
 export function clearApiConfig(): void {
@@ -258,6 +235,28 @@ export async function apiGetMeta(config: ApiConfig): Promise<MetaRow[]> {
   return rows.map((row) => normalizeMetaRow(row));
 }
 
+export async function apiGetLoans(config: ApiConfig): Promise<LoanWithStats[]> {
+  const res = await gasGet<{
+    ok: boolean;
+    data?: Record<string, unknown>[];
+  }>(config, {
+    action: 'get_loans',
+  });
+  const rows = Array.isArray(res.data) ? res.data : [];
+  return rows.map((row, idx) => normalizeLoanWithStats(row, idx));
+}
+
+export async function apiGetTemplates(config: ApiConfig): Promise<Template[]> {
+  const res = await gasGet<{
+    ok: boolean;
+    data?: Record<string, unknown>[];
+  }>(config, {
+    action: 'get_templates',
+  });
+  const rows = Array.isArray(res.data) ? res.data : [];
+  return rows.map((row, idx) => normalizeTemplate(row, idx));
+}
+
 // --- POST Endpoints ---
 
 export interface BatchUploadResponse {
@@ -349,4 +348,90 @@ export async function apiRebuildSummary(
       ? res.years.map(String).sort((a, b) => b.localeCompare(a))
       : [],
   };
+}
+
+export async function apiAddTransactions(
+  config: ApiConfig,
+  rows: TransactionDraft[]
+): Promise<Transaction[]> {
+  const res = await gasPost<{
+    ok: boolean;
+    data?: Record<string, unknown>[];
+  }>(config, 'add_transactions', { rows });
+  const returned = Array.isArray(res.data)
+    ? res.data
+    : (rows as unknown as Record<string, unknown>[]);
+  return returned.map((item, idx) => normalizeTransaction(item, idx));
+}
+
+export async function apiAddLoan(
+  config: ApiConfig,
+  loan: LoanInput,
+  recordIncome: boolean,
+  incomeAccount: string
+): Promise<LoanWithStats> {
+  const res = await gasPost<{ ok: boolean; data?: Record<string, unknown> }>(
+    config,
+    'add_loan',
+    {
+      loan,
+      recordIncome,
+      incomeAccount,
+    }
+  );
+  return normalizeLoanWithStats(
+    res.data || (loan as unknown as Record<string, unknown>)
+  );
+}
+
+export async function apiUpdateLoan(
+  config: ApiConfig,
+  loan: LoanInput
+): Promise<LoanWithStats> {
+  const res = await gasPost<{ ok: boolean; data?: Record<string, unknown> }>(
+    config,
+    'update_loan',
+    { loan }
+  );
+  return normalizeLoanWithStats(
+    res.data || (loan as unknown as Record<string, unknown>)
+  );
+}
+
+export async function apiDeleteLoan(
+  config: ApiConfig,
+  loanId: string
+): Promise<boolean> {
+  const res = await gasPost<{ ok: boolean; deleted?: boolean }>(
+    config,
+    'delete_loan',
+    { loan_id: loanId }
+  );
+  return res.deleted !== false;
+}
+
+export async function apiAddTemplate(
+  config: ApiConfig,
+  template: TemplateDraft
+): Promise<Template> {
+  const res = await gasPost<{ ok: boolean; data?: Record<string, unknown> }>(
+    config,
+    'add_template',
+    { template }
+  );
+  return normalizeTemplate(
+    res.data || (template as unknown as Record<string, unknown>)
+  );
+}
+
+export async function apiDeleteTemplate(
+  config: ApiConfig,
+  templateId: string
+): Promise<boolean> {
+  const res = await gasPost<{ ok: boolean; deleted?: boolean }>(
+    config,
+    'delete_template',
+    { template_id: templateId }
+  );
+  return res.deleted !== false;
 }

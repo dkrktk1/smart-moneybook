@@ -1,4 +1,14 @@
-import { Transaction, TransactionDraft, TransactionType, SummaryRow, MetaRow } from '../types/ledger';
+import {
+  LoanStatus,
+  LoanWithStats,
+  MetaRow,
+  RepaymentMethod,
+  SummaryRow,
+  Template,
+  Transaction,
+  TransactionDraft,
+  TransactionType,
+} from '../types/ledger';
 
 export function formatKRW(amount: number, showSign = false): string {
   const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
@@ -206,6 +216,7 @@ export function normalizeTransaction(raw: Record<string, unknown>, fallbackIndex
     });
 
   const id = String(raw['id'] ?? '').trim() || `row_${날짜}_${fallbackIndex}`;
+  const loan_id = String(raw['loan_id'] ?? '').trim();
 
   return {
     id,
@@ -224,6 +235,7 @@ export function normalizeTransaction(raw: Record<string, unknown>, fallbackIndex
     태그,
     낭비,
     dedup_key,
+    ...(loan_id ? { loan_id } : {}),
   };
 }
 
@@ -250,5 +262,102 @@ export function normalizeMetaRow(raw: Record<string, unknown>): MetaRow {
     유형: String(raw['유형'] ?? '').trim(),
     값: String(raw['값'] ?? '').trim(),
     비고: String(raw['비고'] ?? '').trim(),
+  };
+}
+
+const VALID_REPAYMENT_METHODS: RepaymentMethod[] = [
+  '원리금균등',
+  '원금균등',
+  '만기일시',
+  '자유상환',
+];
+
+export function normalizeLoanWithStats(
+  raw: Record<string, unknown>,
+  fallbackIndex = 0
+): LoanWithStats {
+  const rawStatus = String(raw['상태'] ?? '상환중').trim();
+  const 상태: LoanStatus = rawStatus === '완납' ? '완납' : '상환중';
+
+  const rawMethod = String(raw['상환방식'] ?? '원리금균등').trim() as RepaymentMethod;
+  const 상환방식: RepaymentMethod = VALID_REPAYMENT_METHODS.includes(rawMethod)
+    ? rawMethod
+    : '원리금균등';
+
+  const 최초원금 = parseNumber(raw['최초원금']);
+  const 상환원금합계 = parseNumber(raw['상환원금합계']);
+  const 납부이자합계 = parseNumber(raw['납부이자합계']);
+  const 현재잔액 =
+    raw['현재잔액'] !== undefined && raw['현재잔액'] !== ''
+      ? Math.max(0, parseNumber(raw['현재잔액']))
+      : Math.max(0, 최초원금 - 상환원금합계);
+
+  const 상환율 =
+    raw['상환율'] !== undefined && raw['상환율'] !== ''
+      ? parseNumber(raw['상환율'])
+      : 최초원금 > 0
+        ? Math.min(100, Math.round((상환원금합계 / 최초원금) * 1000) / 10)
+        : 0;
+
+  const rawLinked = Array.isArray(raw['연동거래목록'])
+    ? (raw['연동거래목록'] as Record<string, unknown>[])
+    : [];
+
+  return {
+    loan_id: String(raw['loan_id'] ?? '').trim() || `loan_${fallbackIndex}`,
+    대출명목: String(raw['대출명목'] ?? '').trim() || '이름 없는 대출',
+    대출장소: String(raw['대출장소'] ?? '').trim(),
+    상태,
+    최초원금,
+    연이자율: parseNumber(raw['연이자율']),
+    대출일자: normalizeDateString(raw['대출일자']),
+    만기일자: normalizeDateString(raw['만기일자']),
+    월상환일: Math.min(31, Math.max(1, Math.round(parseNumber(raw['월상환일']) || 1))),
+    상환방식,
+    중도상환수수료율: parseNumber(raw['중도상환수수료율']),
+    메모: String(raw['메모'] ?? '').trim(),
+    상환원금합계,
+    납부이자합계,
+    현재잔액,
+    상환율,
+    이번달납부완료: Boolean(raw['이번달납부완료']),
+    연동거래목록: rawLinked.map((tx, idx) => normalizeTransaction(tx, idx)),
+  };
+}
+
+export function normalizeTemplate(
+  raw: Record<string, unknown>,
+  fallbackIndex = 0
+): Template {
+  const rawType = String(raw['구분'] ?? '지출').trim();
+  const 구분: TransactionType = rawType === '수입' ? '수입' : '지출';
+  const 현금 = parseNumber(raw['현금']);
+  const 카드 = parseNumber(raw['카드']);
+  let 금액 = parseNumber(raw['금액']);
+  if (금액 === 0 && 구분 === '지출' && (현금 !== 0 || 카드 !== 0)) {
+    금액 = 현금 + 카드;
+  }
+  const loan_id = String(raw['loan_id'] ?? '').trim();
+
+  return {
+    template_id:
+      String(raw['template_id'] ?? '').trim() || `tpl_${fallbackIndex}`,
+    템플릿명:
+      String(raw['템플릿명'] ?? '').trim() ||
+      String(raw['내역'] ?? '').trim() ||
+      String(raw['사용처'] ?? '').trim() ||
+      '저장된 템플릿',
+    구분,
+    사용처: String(raw['사용처'] ?? '').trim(),
+    내역: String(raw['내역'] ?? '').trim(),
+    금액,
+    현금,
+    카드,
+    통장: String(raw['통장'] ?? '').trim(),
+    카드분류: String(raw['카드분류'] ?? '').trim(),
+    분류: String(raw['분류'] ?? '').trim(),
+    태그: String(raw['태그'] ?? '').trim(),
+    낭비: normalizeWasteString(raw['낭비']),
+    ...(loan_id ? { loan_id } : {}),
   };
 }

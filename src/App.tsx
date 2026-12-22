@@ -3,19 +3,23 @@ import {
   LayoutDashboard,
   ListOrdered,
   CalendarDays,
+  Landmark,
   Settings,
   Plus,
   Wallet,
   LogOut,
   Lock,
-  Loader2,
 } from 'lucide-react';
 import {
   ApiConfig,
   ConfirmModalState,
+  LoanInput,
+  LoanWithStats,
   MetaRow,
   SummaryRow,
   TabId,
+  Template,
+  TemplateDraft,
   ToastMessage,
   ToastVariant,
   Transaction,
@@ -23,18 +27,24 @@ import {
 } from './types/ledger';
 import {
   DEFAULT_GAS_URL,
+  apiAddLoan,
+  apiAddTemplate,
   apiAddTransaction,
+  apiAddTransactions,
+  apiDeleteLoan,
+  apiDeleteTemplate,
   apiDeleteTransaction,
+  apiGetLoans,
   apiGetMeta,
   apiGetSummary,
+  apiGetTemplates,
   apiGetTransactions,
   apiGetYears,
-  apiPing,
+  apiUpdateLoan,
   apiUpdateTransaction,
   clearAuthTokens,
   hasApiConfig,
   loadGasUrl,
-  loadStoredToken,
 } from './services/gasApi';
 import { getYearFromDate } from './utils/format';
 import { ToastContainer } from './components/ToastContainer';
@@ -46,11 +56,18 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { DashboardTab } from './components/DashboardTab';
 import { TransactionsTab } from './components/TransactionsTab';
 import { CalendarTab } from './components/CalendarTab';
+import { LoansTab } from './components/LoansTab';
 import { SettingsTab } from './components/SettingsTab';
 
-const VALID_TABS: TabId[] = ['dashboard', 'transactions', 'calendar', 'settings'];
+const VALID_TABS: TabId[] = [
+  'dashboard',
+  'transactions',
+  'calendar',
+  'loans',
+  'settings',
+];
 
-type AuthState = 'checking' | 'locked' | 'authenticated';
+type AuthState = 'locked' | 'authenticated';
 
 function getInitialTabFromHash(): TabId {
   const hash = window.location.hash.replace(/^#\/?/, '').trim() as TabId;
@@ -66,20 +83,19 @@ const NAV_ITEMS: Array<{
   { id: 'dashboard', label: '대시보드', mobileLabel: '대시보드', Icon: LayoutDashboard },
   { id: 'transactions', label: '거래내역', mobileLabel: '거래내역', Icon: ListOrdered },
   { id: 'calendar', label: '달력', mobileLabel: '달력', Icon: CalendarDays },
+  { id: 'loans', label: '대출 관리', mobileLabel: '대출', Icon: Landmark },
   { id: 'settings', label: '데이터 관리 · 설정', mobileLabel: '설정', Icon: Settings },
 ];
 
 export default function App() {
   const currentYearFallback = String(new Date().getFullYear());
 
-  // Auth gate state: never render internal UI until verified by ping
-  const [authState, setAuthState] = useState<AuthState>(() =>
-    loadStoredToken().token ? 'checking' : 'locked'
-  );
+  // Always start locked; token is kept in memory only and never persisted
+  const [authState, setAuthState] = useState<AuthState>('locked');
   const [lockNotice, setLockNotice] = useState<string>('');
   const [apiConfig, setApiConfig] = useState<ApiConfig>(() => ({
     url: loadGasUrl(),
-    token: loadStoredToken().token,
+    token: '',
   }));
 
   // Navigation (State + Hash sync — safe for GitHub Pages without BrowserRouter)
@@ -92,6 +108,9 @@ export default function App() {
   const [txCache, setTxCache] = useState<Record<string, Transaction[]>>({});
   const [summaryRows, setSummaryRows] = useState<SummaryRow[]>([]);
   const [metaRows, setMetaRows] = useState<MetaRow[]>([]);
+  const [loans, setLoans] = useState<LoanWithStats[]>([]);
+  const [loansLoading, setLoansLoading] = useState<boolean>(false);
+  const [templates, setTemplates] = useState<Template[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
 
   // Deep-link filter when clicking category in Dashboard
@@ -141,12 +160,41 @@ export default function App() {
     []
   );
 
-  const navigateTab = useCallback((tab: TabId) => {
-    setActiveTab(tab);
-    if (window.location.hash !== `#${tab}`) {
-      window.history.replaceState(null, '', `#${tab}`);
-    }
-  }, []);
+  const refreshLoans = useCallback(
+    async (configOverride?: ApiConfig, silent = false) => {
+      const cfg = configOverride || apiConfig;
+      if (!hasApiConfig(cfg)) return;
+      setLoansLoading(true);
+      try {
+        const data = await apiGetLoans(cfg);
+        setLoans(data);
+      } catch (err) {
+        if (!silent) {
+          showToast(
+            'error',
+            '대출 목록 불러오기 실패',
+            err instanceof Error ? err.message : '오류가 발생했습니다.'
+          );
+        }
+      } finally {
+        setLoansLoading(false);
+      }
+    },
+    [apiConfig, showToast]
+  );
+
+  const navigateTab = useCallback(
+    (tab: TabId) => {
+      setActiveTab(tab);
+      if (window.location.hash !== `#${tab}`) {
+        window.history.replaceState(null, '', `#${tab}`);
+      }
+      if (tab === 'loans' && authState === 'authenticated') {
+        void refreshLoans(undefined, true);
+      }
+    },
+    [authState, refreshLoans]
+  );
 
   useEffect(() => {
     const onHashChange = () => {
@@ -156,7 +204,7 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  // Fast initial load: use years from ping (or get_years), then fetch ONLY latest year + summary + meta
+  // Fast initial load: fetch latest year transactions + summary + meta + loans + templates
   const bootstrapData = useCallback(
     async (
       config: ApiConfig,
@@ -165,6 +213,7 @@ export default function App() {
     ) => {
       if (!hasApiConfig(config)) return;
       setLoading(true);
+      setLoansLoading(true);
       try {
         const fetchedYears =
           preloadedYears && preloadedYears.length > 0
@@ -180,15 +229,19 @@ export default function App() {
             : normalizedYears[0];
         setSelectedYear(targetYear);
 
-        const [txData, sumData, mData] = await Promise.all([
+        const [txData, sumData, mData, loanData, tplData] = await Promise.all([
           apiGetTransactions(config, targetYear),
           apiGetSummary(config),
           apiGetMeta(config),
+          apiGetLoans(config).catch(() => [] as LoanWithStats[]),
+          apiGetTemplates(config).catch(() => [] as Template[]),
         ]);
 
         setTxCache({ [targetYear]: txData });
         setSummaryRows(sumData);
         setMetaRows(mData);
+        setLoans(loanData);
+        setTemplates(tplData);
       } catch (err) {
         showToast(
           'error',
@@ -199,50 +252,69 @@ export default function App() {
         );
       } finally {
         setLoading(false);
+        setLoansLoading(false);
       }
     },
     [currentYearFallback, showToast]
   );
 
-  // Auto-verify stored token via ping on initial boot
+  // Purge any previously saved tokens on initial mount
   useEffect(() => {
-    const { token } = loadStoredToken();
-    const url = loadGasUrl();
-    if (!token) {
-      setAuthState('locked');
-      return;
-    }
+    clearAuthTokens();
+  }, []);
 
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await apiPing({ url, token });
-        if (cancelled) return;
-        if (res.ok) {
-          const verifiedConfig: ApiConfig = { url, token };
-          setApiConfig(verifiedConfig);
-          setLockNotice('');
-          setAuthState('authenticated');
-          void bootstrapData(verifiedConfig, undefined, res.years);
-        } else {
-          clearAuthTokens();
-          setApiConfig({ url, token: '' });
-          setLockNotice('저장된 인증 정보가 만료되었거나 비밀번호가 변경되었습니다. 다시 로그인해 주세요.');
-          setAuthState('locked');
-        }
-      } catch {
-        if (cancelled) return;
-        clearAuthTokens();
-        setApiConfig({ url, token: '' });
-        setLockNotice('저장된 비밀번호 인증에 실패했습니다. 다시 입력해 주세요.');
-        setAuthState('locked');
+  const lockAppNow = useCallback(
+    (reasonNotice = '', showLockToast = false) => {
+      clearAuthTokens();
+      setApiConfig({ url: loadGasUrl(), token: '' });
+      setTxCache({});
+      setSummaryRows([]);
+      setMetaRows([]);
+      setLoans([]);
+      setTemplates([]);
+      setYears([currentYearFallback]);
+      setSelectedYear(currentYearFallback);
+      setSelectedMonth('all');
+      setTxModalOpen(false);
+      setEditingTx(null);
+      setConfirmModal(null);
+      setLockNotice(reasonNotice);
+      setAuthState('locked');
+      if (showLockToast) {
+        showToast('info', '안전하게 잠금 처리되었습니다.');
       }
-    })();
+    },
+    [currentYearFallback, showToast]
+  );
+
+  // Automatically lock whenever the user leaves/backgrounds the app or tab
+  useEffect(() => {
+    if (authState !== 'authenticated') return;
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        lockAppNow(
+          '앱에서 빠져나가 보안을 위해 자동 잠금되었습니다. 비밀번호를 다시 입력해 주세요.',
+          false
+        );
+      }
+    };
+
+    const handlePageHide = () => {
+      lockAppNow(
+        '앱에서 빠져나가 보안을 위해 자동 잠금되었습니다. 비밀번호를 다시 입력해 주세요.',
+        false
+      );
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
 
     return () => {
-      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
     };
-  }, [bootstrapData]);
+  }, [authState, lockAppNow]);
 
   const handleUnlocked = useCallback(
     ({
@@ -252,7 +324,6 @@ export default function App() {
     }: {
       url: string;
       token: string;
-      remember: boolean;
       years: string[];
     }) => {
       const nextConfig: ApiConfig = { url, token };
@@ -265,21 +336,8 @@ export default function App() {
   );
 
   const handleLogoutLock = useCallback(() => {
-    clearAuthTokens();
-    setApiConfig({ url: loadGasUrl(), token: '' });
-    setTxCache({});
-    setSummaryRows([]);
-    setMetaRows([]);
-    setYears([currentYearFallback]);
-    setSelectedYear(currentYearFallback);
-    setSelectedMonth('all');
-    setTxModalOpen(false);
-    setEditingTx(null);
-    setConfirmModal(null);
-    setLockNotice('');
-    setAuthState('locked');
-    showToast('info', '안전하게 잠금 처리되었습니다.');
-  }, [currentYearFallback, showToast]);
+    lockAppNow('', true);
+  }, [lockAppNow]);
 
   const loadYearIfNeeded = useCallback(
     async (year: string, force = false) => {
@@ -315,16 +373,21 @@ export default function App() {
     if (!hasApiConfig(apiConfig)) return;
     setLoading(true);
     try {
-      const [txData, sumData, mData, fetchedYears] = await Promise.all([
-        apiGetTransactions(apiConfig, selectedYear),
-        apiGetSummary(apiConfig),
-        apiGetMeta(apiConfig),
-        apiGetYears(apiConfig),
-      ]);
+      const [txData, sumData, mData, fetchedYears, loanData, tplData] =
+        await Promise.all([
+          apiGetTransactions(apiConfig, selectedYear),
+          apiGetSummary(apiConfig),
+          apiGetMeta(apiConfig),
+          apiGetYears(apiConfig),
+          apiGetLoans(apiConfig).catch(() => loans),
+          apiGetTemplates(apiConfig).catch(() => templates),
+        ]);
       if (fetchedYears.length > 0) setYears(fetchedYears);
       setTxCache((prev) => ({ ...prev, [selectedYear]: txData }));
       setSummaryRows(sumData);
       setMetaRows(mData);
+      setLoans(loanData);
+      setTemplates(tplData);
       showToast('success', '최신 데이터를 불러왔습니다.');
     } catch (err) {
       showToast(
@@ -335,7 +398,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [apiConfig, selectedYear, showToast]);
+  }, [apiConfig, selectedYear, loans, templates, showToast]);
 
   const refreshSummaryAndMetaBackground = useCallback(async () => {
     if (!hasApiConfig(apiConfig)) return;
@@ -351,7 +414,7 @@ export default function App() {
     }
   }, [apiConfig]);
 
-  // CRUD handlers
+  // --- Transaction CRUD handlers ---
   const handleOpenAddModal = useCallback((defaultDate?: string) => {
     setEditingTx(null);
     setModalDefaultDate(defaultDate);
@@ -368,10 +431,12 @@ export default function App() {
     async ({
       isEdit,
       oldYear,
+      oldLoanId,
       row,
     }: {
       isEdit: boolean;
       oldYear?: string;
+      oldLoanId?: string;
       row: TransactionDraft;
     }) => {
       if (!hasApiConfig(apiConfig)) {
@@ -379,6 +444,7 @@ export default function App() {
       }
 
       const targetYear = getYearFromDate(row.날짜);
+      const involvesLoan = Boolean(row.loan_id || oldLoanId);
 
       if (isEdit && row.id) {
         const prevYear = oldYear || targetYear;
@@ -432,8 +498,17 @@ export default function App() {
       }
 
       void refreshSummaryAndMetaBackground();
+      if (involvesLoan) {
+        void refreshLoans(undefined, true);
+      }
     },
-    [apiConfig, selectedYear, showToast, refreshSummaryAndMetaBackground]
+    [
+      apiConfig,
+      selectedYear,
+      showToast,
+      refreshSummaryAndMetaBackground,
+      refreshLoans,
+    ]
   );
 
   const handleDeleteTransaction = useCallback(
@@ -456,6 +531,9 @@ export default function App() {
             });
             showToast('success', '거래내역이 삭제되었습니다.');
             void refreshSummaryAndMetaBackground();
+            if (tx.loan_id) {
+              void refreshLoans(undefined, true);
+            }
           } catch (err) {
             showToast(
               'error',
@@ -466,9 +544,170 @@ export default function App() {
         },
       });
     },
-    [apiConfig, requestConfirm, showToast, refreshSummaryAndMetaBackground]
+    [
+      apiConfig,
+      requestConfirm,
+      showToast,
+      refreshSummaryAndMetaBackground,
+      refreshLoans,
+    ]
   );
 
+  // --- Loan CRUD & Repayment handlers ---
+  const handleSaveLoan = useCallback(
+    async ({
+      isEdit,
+      loan,
+      recordIncome,
+      incomeAccount,
+    }: {
+      isEdit: boolean;
+      loan: LoanInput;
+      recordIncome: boolean;
+      incomeAccount: string;
+    }) => {
+      if (!hasApiConfig(apiConfig)) {
+        throw new Error('인증 정보가 유효하지 않습니다.');
+      }
+
+      if (isEdit) {
+        await apiUpdateLoan(apiConfig, loan);
+        showToast('success', '대출 정보가 수정되었습니다.');
+      } else {
+        await apiAddLoan(apiConfig, loan, recordIncome, incomeAccount);
+        showToast(
+          'success',
+          '새 대출이 등록되었습니다.',
+          recordIncome ? '대출 실행 금액이 수입 내역에도 자동 기록되었습니다.' : undefined
+        );
+      }
+
+      await refreshLoans(undefined, true);
+
+      if (!isEdit && recordIncome) {
+        const loanYear = getYearFromDate(loan.대출일자);
+        if (txCacheRef.current[loanYear] || loanYear === selectedYear) {
+          void loadYearIfNeeded(loanYear, true);
+        }
+        void refreshSummaryAndMetaBackground();
+      }
+    },
+    [
+      apiConfig,
+      selectedYear,
+      showToast,
+      refreshLoans,
+      loadYearIfNeeded,
+      refreshSummaryAndMetaBackground,
+    ]
+  );
+
+  const handleDeleteLoan = useCallback(
+    (loan: LoanWithStats) => {
+      requestConfirm({
+        title: '대출 정보를 삭제하시겠습니까?',
+        description: `[${loan.대출장소}] ${loan.대출명목}\n대출 목록에서 삭제됩니다. (이미 가계부에 기록된 과거 상환 거래내역은 유지됩니다.)`,
+        confirmLabel: '삭제',
+        tone: 'danger',
+        onConfirm: async () => {
+          try {
+            await apiDeleteLoan(apiConfig, loan.loan_id);
+            setLoans((prev) => prev.filter((item) => item.loan_id !== loan.loan_id));
+            showToast('success', '대출이 삭제되었습니다.');
+          } catch (err) {
+            showToast(
+              'error',
+              '대출 삭제 실패',
+              err instanceof Error ? err.message : '오류가 발생했습니다.'
+            );
+          }
+        },
+      });
+    },
+    [apiConfig, requestConfirm, showToast]
+  );
+
+  const handleSubmitRepayment = useCallback(
+    async (rows: TransactionDraft[]) => {
+      if (!hasApiConfig(apiConfig)) {
+        throw new Error('인증 정보가 유효하지 않습니다.');
+      }
+      if (rows.length === 0) return;
+
+      await apiAddTransactions(apiConfig, rows);
+
+      const affectedYears = [...new Set(rows.map((r) => getYearFromDate(r.날짜)))];
+      setYears((prev) => {
+        const merged = new Set([...prev, ...affectedYears]);
+        return [...merged].sort((a, b) => b.localeCompare(a));
+      });
+
+      await Promise.all([
+        refreshLoans(undefined, true),
+        ...affectedYears.map((yr) => loadYearIfNeeded(yr, true)),
+        refreshSummaryAndMetaBackground(),
+      ]);
+
+      showToast(
+        'success',
+        '상환 기록이 저장되었습니다.',
+        `지출 거래 ${rows.length}건 등록 및 대출 잔액이 반영되었습니다.`
+      );
+    },
+    [
+      apiConfig,
+      refreshLoans,
+      loadYearIfNeeded,
+      refreshSummaryAndMetaBackground,
+      showToast,
+    ]
+  );
+
+  // --- Template CRUD handlers ---
+  const handleAddTemplate = useCallback(
+    async (draft: TemplateDraft) => {
+      if (!hasApiConfig(apiConfig)) {
+        throw new Error('인증 정보가 유효하지 않습니다.');
+      }
+      const created = await apiAddTemplate(apiConfig, draft);
+      setTemplates((prev) => [created, ...prev]);
+      showToast(
+        'success',
+        '자주 쓰는 내역이 저장되었습니다.',
+        `'${created.템플릿명}' 템플릿을 이제 PC·모바일 어디서든 불러올 수 있습니다.`
+      );
+    },
+    [apiConfig, showToast]
+  );
+
+  const handleDeleteTemplate = useCallback(
+    (tpl: Template) => {
+      requestConfirm({
+        title: '템플릿을 삭제하시겠습니까?',
+        description: `'${tpl.템플릿명}' 템플릿이 구글 시트에서 삭제됩니다.`,
+        confirmLabel: '삭제',
+        tone: 'danger',
+        onConfirm: async () => {
+          try {
+            await apiDeleteTemplate(apiConfig, tpl.template_id);
+            setTemplates((prev) =>
+              prev.filter((item) => item.template_id !== tpl.template_id)
+            );
+            showToast('success', '템플릿이 삭제되었습니다.');
+          } catch (err) {
+            showToast(
+              'error',
+              '템플릿 삭제 실패',
+              err instanceof Error ? err.message : '오류가 발생했습니다.'
+            );
+          }
+        },
+      });
+    },
+    [apiConfig, requestConfirm, showToast]
+  );
+
+  // --- Settings callbacks ---
   const handleConfigSaved = useCallback(
     async (nextConfig: ApiConfig) => {
       setApiConfig(nextConfig);
@@ -482,6 +721,8 @@ export default function App() {
     setTxCache({});
     setSummaryRows([]);
     setMetaRows([]);
+    setLoans([]);
+    setTemplates([]);
     setYears([currentYearFallback]);
     setSelectedYear(currentYearFallback);
     setAuthState('locked');
@@ -506,25 +747,7 @@ export default function App() {
     [apiConfig, bootstrapData, selectedYear, years]
   );
 
-  // --- Security Auth Gate: Never render internal UI while checking or locked ---
-  if (authState === 'checking') {
-    return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
-        <div className="w-full max-w-xs bg-white border border-slate-200 rounded-2xl p-8 text-center shadow-sm">
-          <div className="w-12 h-12 rounded-2xl bg-slate-900 text-white flex items-center justify-center mx-auto mb-4">
-            <Lock className="w-5 h-5" />
-          </div>
-          <h1 className="text-base font-bold text-slate-900">스마트 가계부</h1>
-          <div className="mt-4 flex items-center justify-center gap-2 text-xs text-slate-500">
-            <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
-            <span>보안 인증을 확인하고 있습니다...</span>
-          </div>
-        </div>
-        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-      </div>
-    );
-  }
-
+  // --- Security Auth Gate: Never render internal UI while locked ---
   if (authState === 'locked') {
     return (
       <>
@@ -694,6 +917,19 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'loans' && (
+            <LoansTab
+              loans={loans}
+              loading={loansLoading}
+              metaRows={metaRows}
+              transactions={currentTransactions}
+              onRefreshLoans={() => refreshLoans(undefined, false)}
+              onSaveLoan={handleSaveLoan}
+              onDeleteLoan={handleDeleteLoan}
+              onSubmitRepayment={handleSubmitRepayment}
+            />
+          )}
+
           {activeTab === 'settings' && (
             <SettingsTab
               apiConfig={apiConfig}
@@ -710,10 +946,10 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar */}
+      {/* Mobile Bottom Tab Bar (5 tabs) */}
       <nav
         aria-label="모바일 하단 메뉴"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 grid grid-cols-4 h-16"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 grid grid-cols-5 h-16"
       >
         {NAV_ITEMS.map(({ id, mobileLabel, Icon }) => {
           const active = activeTab === id;
@@ -740,8 +976,12 @@ export default function App() {
         defaultDate={modalDefaultDate}
         metaRows={metaRows}
         existingTransactions={currentTransactions}
+        loans={loans}
+        templates={templates}
         onClose={() => setTxModalOpen(false)}
         onSave={handleSaveTransaction}
+        onAddTemplate={handleAddTemplate}
+        onDeleteTemplate={handleDeleteTemplate}
       />
 
       <ConfirmModal

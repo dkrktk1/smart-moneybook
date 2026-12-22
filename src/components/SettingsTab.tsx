@@ -34,6 +34,7 @@ import {
 } from '../services/gasApi';
 import { parseNaverLedgerExcel } from '../utils/excelParser';
 import { formatKRW, parseNumber } from '../utils/format';
+import { buildSeparatedCategories } from '../constants/categories';
 
 interface SettingsTabProps {
   apiConfig: ApiConfig;
@@ -121,22 +122,21 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [savingBudgets, setSavingBudgets] = useState(false);
 
   const discoveredCategories = useMemo(() => {
-    const set = new Set<string>();
+    const separated = buildSeparatedCategories(
+      transactions,
+      metaRows,
+      summaryRows
+    );
+    const set = new Set<string>(separated.expense.majors);
+
+    // Also include any category explicitly saved as a budget in Meta_Config
     for (const row of metaRows) {
       if (row.유형 === '예산' && row.값) {
         set.add(row.값.trim());
-      } else if (row.유형 === '분류' && row.값) {
-        const major = row.값.split('>')[0]?.trim();
-        if (major) set.add(major);
       }
     }
-    for (const s of summaryRows) {
-      if (s.구분 === '지출' && s.대분류) set.add(s.대분류.trim());
-    }
-    for (const tx of transactions) {
-      if (tx.구분 === '지출' && tx.대분류) set.add(tx.대분류.trim());
-    }
-    return [...set].sort((a, b) => a.localeCompare(b, 'ko'));
+
+    return [...set];
   }, [metaRows, summaryRows, transactions]);
 
   useEffect(() => {
@@ -510,7 +510,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               API 연결 설정 (Google Apps Script)
             </h2>
             <p className="text-xs text-slate-500 mt-1">
-              웹 앱 URL과 API 비밀번호는 소스코드에 저장되지 않으며, 현재 브라우저의 localStorage에만 안전하게 보관됩니다.
+              웹 앱 URL은 브라우저에 보관되며, API 비밀번호는 저장되지 않고 현재 접속 중에만 메모리에 유지됩니다.
             </p>
           </div>
           {hasApiConfig(apiConfig) && (

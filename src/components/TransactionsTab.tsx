@@ -15,6 +15,7 @@ import {
   getMonthFromDate,
   isWasteValue,
 } from '../utils/format';
+import { buildSeparatedCategories } from '../constants/categories';
 
 interface TransactionsTabProps {
   years: string[];
@@ -49,7 +50,8 @@ export const TransactionsTab: React.FC<TransactionsTabProps> = ({
   onDeleteTransaction,
   onOpenSettings,
 }) => {
-  const [monthFilter, setMonthFilter] = useState<string>('all');
+  const currentMonthStr = String(new Date().getMonth() + 1);
+  const [monthFilter, setMonthFilter] = useState<string>(currentMonthStr);
   const [typeFilter, setTypeFilter] = useState<'all' | '지출' | '수입'>('all');
   const [majorFilter, setMajorFilter] = useState<string>('all');
   const [paymentFilter, setPaymentFilter] = useState<string>('all');
@@ -78,30 +80,41 @@ export const TransactionsTab: React.FC<TransactionsTabProps> = ({
     searchQuery,
   ]);
 
-  const { majorOptions, paymentOptions } = useMemo(() => {
-    const majors = new Set<string>();
+  const separatedCategories = useMemo(
+    () => buildSeparatedCategories(transactions, metaRows),
+    [transactions, metaRows]
+  );
+
+  const { expenseMajors, incomeMajors, paymentOptions } = useMemo(() => {
     const payments = new Set<string>();
 
     for (const row of metaRows) {
-      if (row.유형 === '분류' && row.값) {
-        const major = row.값.split('>')[0]?.trim();
-        if (major) majors.add(major);
-      } else if ((row.유형 === '통장' || row.유형 === '카드분류') && row.값) {
+      if ((row.유형 === '통장' || row.유형 === '카드분류') && row.값) {
         payments.add(row.값.trim());
       }
     }
 
     for (const tx of transactions) {
-      if (tx.대분류) majors.add(tx.대분류);
       if (tx.통장) payments.add(tx.통장);
       if (tx.카드분류) payments.add(tx.카드분류);
     }
 
     return {
-      majorOptions: [...majors].sort((a, b) => a.localeCompare(b, 'ko')),
+      expenseMajors: separatedCategories.expense.majors,
+      incomeMajors: separatedCategories.income.majors,
       paymentOptions: [...payments].sort((a, b) => a.localeCompare(b, 'ko')),
     };
-  }, [metaRows, transactions]);
+  }, [metaRows, transactions, separatedCategories]);
+
+  // Reset majorFilter if it doesn't exist in the newly selected typeFilter's category list
+  useEffect(() => {
+    if (majorFilter === 'all') return;
+    if (typeFilter === '지출' && !expenseMajors.includes(majorFilter)) {
+      setMajorFilter('all');
+    } else if (typeFilter === '수입' && !incomeMajors.includes(majorFilter)) {
+      setMajorFilter('all');
+    }
+  }, [typeFilter, majorFilter, expenseMajors, incomeMajors]);
 
   const filteredTransactions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -179,7 +192,7 @@ export const TransactionsTab: React.FC<TransactionsTabProps> = ({
   }, [filteredTransactions, page]);
 
   const hasActiveFilters =
-    monthFilter !== 'all' ||
+    monthFilter !== currentMonthStr ||
     typeFilter !== 'all' ||
     majorFilter !== 'all' ||
     paymentFilter !== 'all' ||
@@ -187,7 +200,7 @@ export const TransactionsTab: React.FC<TransactionsTabProps> = ({
     searchQuery.trim() !== '';
 
   const resetFilters = () => {
-    setMonthFilter('all');
+    setMonthFilter(currentMonthStr);
     setTypeFilter('all');
     setMajorFilter('all');
     setPaymentFilter('all');
@@ -325,12 +338,43 @@ export const TransactionsTab: React.FC<TransactionsTabProps> = ({
               onChange={(e) => setMajorFilter(e.target.value)}
               className="w-full h-10 px-3 text-sm text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
             >
-              <option value="all">모든 대분류</option>
-              {majorOptions.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
+              <option value="all">
+                {typeFilter === '지출'
+                  ? '모든 지출 대분류'
+                  : typeFilter === '수입'
+                    ? '모든 수입 대분류'
+                    : '모든 대분류'}
+              </option>
+              {typeFilter === '지출' &&
+                expenseMajors.map((cat) => (
+                  <option key={`exp-${cat}`} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              {typeFilter === '수입' &&
+                incomeMajors.map((cat) => (
+                  <option key={`inc-${cat}`} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              {typeFilter === 'all' && (
+                <>
+                  <optgroup label="지출 분류">
+                    {expenseMajors.map((cat) => (
+                      <option key={`all-exp-${cat}`} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="수입 분류">
+                    {incomeMajors.map((cat) => (
+                      <option key={`all-inc-${cat}`} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </optgroup>
+                </>
+              )}
             </select>
           </div>
 

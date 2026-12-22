@@ -17,6 +17,7 @@ export interface Transaction {
   태그: string;
   낭비: string; // "Y" | "O" | "" (boolean inputs normalized)
   dedup_key: string;
+  loan_id?: string;
 }
 
 export interface TransactionDraft {
@@ -36,6 +37,68 @@ export interface TransactionDraft {
   태그: string;
   낭비: string;
   dedup_key?: string;
+  loan_id?: string;
+}
+
+export type LoanStatus = '상환중' | '완납';
+export type RepaymentMethod = '원리금균등' | '원금균등' | '만기일시' | '자유상환';
+
+export interface LoanInput {
+  loan_id?: string;
+  대출명목: string;
+  대출장소: string;
+  상태: LoanStatus;
+  최초원금: number;
+  연이자율: number;
+  대출일자: string; // YYYY-MM-DD
+  만기일자: string; // YYYY-MM-DD
+  월상환일: number; // 1~31
+  상환방식: RepaymentMethod;
+  중도상환수수료율: number;
+  메모: string;
+}
+
+export interface LoanWithStats extends LoanInput {
+  loan_id: string;
+  상환원금합계: number;
+  납부이자합계: number;
+  현재잔액: number;
+  상환율: number;
+  이번달납부완료: boolean;
+  연동거래목록: Transaction[];
+}
+
+export interface Template {
+  template_id: string;
+  템플릿명: string;
+  구분: TransactionType;
+  사용처: string;
+  내역: string;
+  금액: number;
+  현금: number;
+  카드: number;
+  통장: string;
+  카드분류: string;
+  분류: string;
+  태그: string;
+  낭비: string;
+  loan_id?: string;
+}
+
+export interface TemplateDraft {
+  템플릿명: string;
+  구분: TransactionType;
+  사용처: string;
+  내역: string;
+  금액: number;
+  현금: number;
+  카드: number;
+  통장: string;
+  카드분류: string;
+  분류: string;
+  태그: string;
+  낭비: string;
+  loan_id?: string;
 }
 
 export interface SummaryRow {
@@ -68,7 +131,7 @@ export interface ApiConfig {
   token: string;
 }
 
-export type TabId = 'dashboard' | 'transactions' | 'calendar' | 'settings';
+export type TabId = 'dashboard' | 'transactions' | 'calendar' | 'loans' | 'settings';
 
 export type ToastVariant = 'success' | 'error' | 'info' | 'warning';
 
