@@ -16,6 +16,7 @@ import {
   saveAuthToken,
   saveGasUrl,
 } from '../services/gasApi';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface LoginLockScreenProps {
   initialNotice?: string;
@@ -174,6 +175,8 @@ export const LoginLockScreen: React.FC<LoginLockScreenProps> = ({
               <span>잠금 해제</span>
             )}
           </button>
+
+          <PWAInstallButton variant="login" />
 
           {/* Collapsible optional server URL override */}
           <div className="pt-2 border-t border-slate-100">

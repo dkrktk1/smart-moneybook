@@ -41,6 +41,8 @@ import { ToastContainer } from './components/ToastContainer';
 import { ConfirmModal } from './components/ConfirmModal';
 import { TransactionModal } from './components/TransactionModal';
 import { LoginLockScreen } from './components/LoginLockScreen';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { DashboardTab } from './components/DashboardTab';
 import { TransactionsTab } from './components/TransactionsTab';
 import { CalendarTab } from './components/CalendarTab';
@@ -530,6 +532,7 @@ export default function App() {
           initialNotice={lockNotice}
           onUnlocked={handleUnlocked}
         />
+        <OfflineIndicator />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </>
     );
@@ -574,13 +577,15 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-200 space-y-3">
+        <div className="p-4 border-t border-slate-200 space-y-2.5">
           <div className="px-2 text-xs text-slate-500">
             <p className="font-medium text-slate-700">구글 시트 연동됨</p>
             <p className="font-mono-num text-[11px] text-slate-400 mt-0.5">
               보유 연도: {years.length}개 ({years[0]}년 최신)
             </p>
           </div>
+
+          <PWAInstallButton variant="sidebar" />
 
           <button
             type="button"
@@ -607,6 +612,10 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <div className="lg:hidden">
+              <PWAInstallButton variant="header" />
+            </div>
+
             <button
               type="button"
               onClick={() => handleOpenAddModal()}
@@ -739,6 +748,8 @@ export default function App() {
         modal={confirmModal}
         onClose={() => setConfirmModal(null)}
       />
+
+      <OfflineIndicator />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
