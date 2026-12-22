@@ -1,0 +1,746 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  LayoutDashboard,
+  ListOrdered,
+  CalendarDays,
+  Settings,
+  Plus,
+  Wallet,
+  LogOut,
+  Lock,
+  Loader2,
+} from 'lucide-react';
+import {
+  ApiConfig,
+  ConfirmModalState,
+  MetaRow,
+  SummaryRow,
+  TabId,
+  ToastMessage,
+  ToastVariant,
+  Transaction,
+  TransactionDraft,
+} from './types/ledger';
+import {
+  DEFAULT_GAS_URL,
+  apiAddTransaction,
+  apiDeleteTransaction,
+  apiGetMeta,
+  apiGetSummary,
+  apiGetTransactions,
+  apiGetYears,
+  apiPing,
+  apiUpdateTransaction,
+  clearAuthTokens,
+  hasApiConfig,
+  loadGasUrl,
+  loadStoredToken,
+} from './services/gasApi';
+import { getYearFromDate } from './utils/format';
+import { ToastContainer } from './components/ToastContainer';
+import { ConfirmModal } from './components/ConfirmModal';
+import { TransactionModal } from './components/TransactionModal';
+import { LoginLockScreen } from './components/LoginLockScreen';
+import { DashboardTab } from './components/DashboardTab';
+import { TransactionsTab } from './components/TransactionsTab';
+import { CalendarTab } from './components/CalendarTab';
+import { SettingsTab } from './components/SettingsTab';
+
+const VALID_TABS: TabId[] = ['dashboard', 'transactions', 'calendar', 'settings'];
+
+type AuthState = 'checking' | 'locked' | 'authenticated';
+
+function getInitialTabFromHash(): TabId {
+  const hash = window.location.hash.replace(/^#\/?/, '').trim() as TabId;
+  return VALID_TABS.includes(hash) ? hash : 'dashboard';
+}
+
+const NAV_ITEMS: Array<{
+  id: TabId;
+  label: string;
+  mobileLabel: string;
+  Icon: React.FC<{ className?: string }>;
+}> = [
+  { id: 'dashboard', label: '대시보드', mobileLabel: '대시보드', Icon: LayoutDashboard },
+  { id: 'transactions', label: '거래내역', mobileLabel: '거래내역', Icon: ListOrdered },
+  { id: 'calendar', label: '달력', mobileLabel: '달력', Icon: CalendarDays },
+  { id: 'settings', label: '데이터 관리 · 설정', mobileLabel: '설정', Icon: Settings },
+];
+
+export default function App() {
+  const currentYearFallback = String(new Date().getFullYear());
+
+  // Auth gate state: never render internal UI until verified by ping
+  const [authState, setAuthState] = useState<AuthState>(() =>
+    loadStoredToken().token ? 'checking' : 'locked'
+  );
+  const [lockNotice, setLockNotice] = useState<string>('');
+  const [apiConfig, setApiConfig] = useState<ApiConfig>(() => ({
+    url: loadGasUrl(),
+    token: loadStoredToken().token,
+  }));
+
+  // Navigation (State + Hash sync — safe for GitHub Pages without BrowserRouter)
+  const [activeTab, setActiveTab] = useState<TabId>(getInitialTabFromHash);
+
+  // Ledger state & year-level cache
+  const [years, setYears] = useState<string[]>([currentYearFallback]);
+  const [selectedYear, setSelectedYear] = useState<string>(currentYearFallback);
+  const [selectedMonth, setSelectedMonth] = useState<number | 'all'>('all');
+  const [txCache, setTxCache] = useState<Record<string, Transaction[]>>({});
+  const [summaryRows, setSummaryRows] = useState<SummaryRow[]>([]);
+  const [metaRows, setMetaRows] = useState<MetaRow[]>([]);
+  const [loading, setLoading] = useState<boolean>(false);
+
+  // Deep-link filter when clicking category in Dashboard
+  const [pendingMajorFilter, setPendingMajorFilter] = useState<string>('');
+
+  // Modals & Toasts
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [confirmModal, setConfirmModal] = useState<ConfirmModalState | null>(null);
+  const [txModalOpen, setTxModalOpen] = useState<boolean>(false);
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [modalDefaultDate, setModalDefaultDate] = useState<string | undefined>(
+    undefined
+  );
+
+  const txCacheRef = useRef(txCache);
+  txCacheRef.current = txCache;
+
+  const showToast = useCallback(
+    (variant: ToastVariant, title: string, description?: string) => {
+      const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev, { id, variant, title, description }]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, 4200);
+    },
+    []
+  );
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const requestConfirm = useCallback(
+    (opts: {
+      title: string;
+      description: string;
+      confirmLabel?: string;
+      cancelLabel?: string;
+      tone?: 'danger' | 'primary';
+      onConfirm: () => Promise<void> | void;
+    }) => {
+      setConfirmModal({
+        isOpen: true,
+        ...opts,
+      });
+    },
+    []
+  );
+
+  const navigateTab = useCallback((tab: TabId) => {
+    setActiveTab(tab);
+    if (window.location.hash !== `#${tab}`) {
+      window.history.replaceState(null, '', `#${tab}`);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setActiveTab(getInitialTabFromHash());
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  // Fast initial load: use years from ping (or get_years), then fetch ONLY latest year + summary + meta
+  const bootstrapData = useCallback(
+    async (
+      config: ApiConfig,
+      preferredYear?: string,
+      preloadedYears?: string[]
+    ) => {
+      if (!hasApiConfig(config)) return;
+      setLoading(true);
+      try {
+        const fetchedYears =
+          preloadedYears && preloadedYears.length > 0
+            ? preloadedYears
+            : await apiGetYears(config);
+        const normalizedYears =
+          fetchedYears.length > 0 ? fetchedYears : [currentYearFallback];
+        setYears(normalizedYears);
+
+        const targetYear =
+          preferredYear && normalizedYears.includes(preferredYear)
+            ? preferredYear
+            : normalizedYears[0];
+        setSelectedYear(targetYear);
+
+        const [txData, sumData, mData] = await Promise.all([
+          apiGetTransactions(config, targetYear),
+          apiGetSummary(config),
+          apiGetMeta(config),
+        ]);
+
+        setTxCache({ [targetYear]: txData });
+        setSummaryRows(sumData);
+        setMetaRows(mData);
+      } catch (err) {
+        showToast(
+          'error',
+          '데이터 불러오기 실패',
+          err instanceof Error
+            ? err.message
+            : '구글 시트 API 연결 상태를 확인해 주세요.'
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [currentYearFallback, showToast]
+  );
+
+  // Auto-verify stored token via ping on initial boot
+  useEffect(() => {
+    const { token } = loadStoredToken();
+    const url = loadGasUrl();
+    if (!token) {
+      setAuthState('locked');
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiPing({ url, token });
+        if (cancelled) return;
+        if (res.ok) {
+          const verifiedConfig: ApiConfig = { url, token };
+          setApiConfig(verifiedConfig);
+          setLockNotice('');
+          setAuthState('authenticated');
+          void bootstrapData(verifiedConfig, undefined, res.years);
+        } else {
+          clearAuthTokens();
+          setApiConfig({ url, token: '' });
+          setLockNotice('저장된 인증 정보가 만료되었거나 비밀번호가 변경되었습니다. 다시 로그인해 주세요.');
+          setAuthState('locked');
+        }
+      } catch {
+        if (cancelled) return;
+        clearAuthTokens();
+        setApiConfig({ url, token: '' });
+        setLockNotice('저장된 비밀번호 인증에 실패했습니다. 다시 입력해 주세요.');
+        setAuthState('locked');
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [bootstrapData]);
+
+  const handleUnlocked = useCallback(
+    ({
+      url,
+      token,
+      years: pingYears,
+    }: {
+      url: string;
+      token: string;
+      remember: boolean;
+      years: string[];
+    }) => {
+      const nextConfig: ApiConfig = { url, token };
+      setApiConfig(nextConfig);
+      setLockNotice('');
+      setAuthState('authenticated');
+      void bootstrapData(nextConfig, undefined, pingYears);
+    },
+    [bootstrapData]
+  );
+
+  const handleLogoutLock = useCallback(() => {
+    clearAuthTokens();
+    setApiConfig({ url: loadGasUrl(), token: '' });
+    setTxCache({});
+    setSummaryRows([]);
+    setMetaRows([]);
+    setYears([currentYearFallback]);
+    setSelectedYear(currentYearFallback);
+    setSelectedMonth('all');
+    setTxModalOpen(false);
+    setEditingTx(null);
+    setConfirmModal(null);
+    setLockNotice('');
+    setAuthState('locked');
+    showToast('info', '안전하게 잠금 처리되었습니다.');
+  }, [currentYearFallback, showToast]);
+
+  const loadYearIfNeeded = useCallback(
+    async (year: string, force = false) => {
+      if (!hasApiConfig(apiConfig)) return;
+      if (!force && txCacheRef.current[year]) return;
+
+      setLoading(true);
+      try {
+        const data = await apiGetTransactions(apiConfig, year);
+        setTxCache((prev) => ({ ...prev, [year]: data }));
+      } catch (err) {
+        showToast(
+          'error',
+          `${year}년 거래내역 조회 실패`,
+          err instanceof Error ? err.message : '오류가 발생했습니다.'
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [apiConfig, showToast]
+  );
+
+  const handleYearChange = useCallback(
+    (year: string) => {
+      setSelectedYear(year);
+      void loadYearIfNeeded(year, false);
+    },
+    [loadYearIfNeeded]
+  );
+
+  const handleRefreshCurrent = useCallback(async () => {
+    if (!hasApiConfig(apiConfig)) return;
+    setLoading(true);
+    try {
+      const [txData, sumData, mData, fetchedYears] = await Promise.all([
+        apiGetTransactions(apiConfig, selectedYear),
+        apiGetSummary(apiConfig),
+        apiGetMeta(apiConfig),
+        apiGetYears(apiConfig),
+      ]);
+      if (fetchedYears.length > 0) setYears(fetchedYears);
+      setTxCache((prev) => ({ ...prev, [selectedYear]: txData }));
+      setSummaryRows(sumData);
+      setMetaRows(mData);
+      showToast('success', '최신 데이터를 불러왔습니다.');
+    } catch (err) {
+      showToast(
+        'error',
+        '새로고침 실패',
+        err instanceof Error ? err.message : '오류가 발생했습니다.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [apiConfig, selectedYear, showToast]);
+
+  const refreshSummaryAndMetaBackground = useCallback(async () => {
+    if (!hasApiConfig(apiConfig)) return;
+    try {
+      const [sumData, mData] = await Promise.all([
+        apiGetSummary(apiConfig),
+        apiGetMeta(apiConfig),
+      ]);
+      setSummaryRows(sumData);
+      setMetaRows(mData);
+    } catch {
+      // Non-blocking background sync
+    }
+  }, [apiConfig]);
+
+  // CRUD handlers
+  const handleOpenAddModal = useCallback((defaultDate?: string) => {
+    setEditingTx(null);
+    setModalDefaultDate(defaultDate);
+    setTxModalOpen(true);
+  }, []);
+
+  const handleOpenEditModal = useCallback((tx: Transaction) => {
+    setEditingTx(tx);
+    setModalDefaultDate(undefined);
+    setTxModalOpen(true);
+  }, []);
+
+  const handleSaveTransaction = useCallback(
+    async ({
+      isEdit,
+      oldYear,
+      row,
+    }: {
+      isEdit: boolean;
+      oldYear?: string;
+      row: TransactionDraft;
+    }) => {
+      if (!hasApiConfig(apiConfig)) {
+        throw new Error('인증 정보가 유효하지 않습니다. 다시 로그인해 주세요.');
+      }
+
+      const targetYear = getYearFromDate(row.날짜);
+
+      if (isEdit && row.id) {
+        const prevYear = oldYear || targetYear;
+        const saved = await apiUpdateTransaction(
+          apiConfig,
+          prevYear,
+          row as Transaction
+        );
+
+        setTxCache((prev) => {
+          const next = { ...prev };
+          if (prevYear !== targetYear && next[prevYear]) {
+            next[prevYear] = next[prevYear].filter((t) => t.id !== saved.id);
+          }
+          if (next[targetYear]) {
+            const exists = next[targetYear].some((t) => t.id === saved.id);
+            next[targetYear] = exists
+              ? next[targetYear].map((t) => (t.id === saved.id ? saved : t))
+              : [saved, ...next[targetYear]];
+          }
+          return next;
+        });
+
+        setYears((prev) =>
+          prev.includes(targetYear)
+            ? prev
+            : [...prev, targetYear].sort((a, b) => b.localeCompare(a))
+        );
+
+        showToast('success', '거래내역이 수정되었습니다.');
+      } else {
+        const created = await apiAddTransaction(apiConfig, row);
+
+        setTxCache((prev) => {
+          const next = { ...prev };
+          if (next[targetYear]) {
+            next[targetYear] = [created, ...next[targetYear]];
+          } else if (targetYear === selectedYear) {
+            next[targetYear] = [created];
+          }
+          return next;
+        });
+
+        setYears((prev) =>
+          prev.includes(targetYear)
+            ? prev
+            : [...prev, targetYear].sort((a, b) => b.localeCompare(a))
+        );
+
+        showToast('success', '새 거래가 추가되었습니다.');
+      }
+
+      void refreshSummaryAndMetaBackground();
+    },
+    [apiConfig, selectedYear, showToast, refreshSummaryAndMetaBackground]
+  );
+
+  const handleDeleteTransaction = useCallback(
+    (tx: Transaction) => {
+      const yr = getYearFromDate(tx.날짜);
+      requestConfirm({
+        title: '거래내역을 삭제하시겠습니까?',
+        description: `${tx.날짜} · ${tx.사용처 || tx.내역 || tx.분류} (${tx.금액.toLocaleString('ko-KR')}원)\n삭제된 데이터는 구글 시트에서 영구적으로 제거됩니다.`,
+        confirmLabel: '삭제',
+        tone: 'danger',
+        onConfirm: async () => {
+          try {
+            await apiDeleteTransaction(apiConfig, yr, tx.id);
+            setTxCache((prev) => {
+              const next = { ...prev };
+              if (next[yr]) {
+                next[yr] = next[yr].filter((item) => item.id !== tx.id);
+              }
+              return next;
+            });
+            showToast('success', '거래내역이 삭제되었습니다.');
+            void refreshSummaryAndMetaBackground();
+          } catch (err) {
+            showToast(
+              'error',
+              '삭제 실패',
+              err instanceof Error ? err.message : '거래 삭제 중 오류가 발생했습니다.'
+            );
+          }
+        },
+      });
+    },
+    [apiConfig, requestConfirm, showToast, refreshSummaryAndMetaBackground]
+  );
+
+  const handleConfigSaved = useCallback(
+    async (nextConfig: ApiConfig) => {
+      setApiConfig(nextConfig);
+      await bootstrapData(nextConfig);
+    },
+    [bootstrapData]
+  );
+
+  const handleConfigCleared = useCallback(() => {
+    setApiConfig({ url: DEFAULT_GAS_URL, token: '' });
+    setTxCache({});
+    setSummaryRows([]);
+    setMetaRows([]);
+    setYears([currentYearFallback]);
+    setSelectedYear(currentYearFallback);
+    setAuthState('locked');
+  }, [currentYearFallback]);
+
+  const handleDataMutated = useCallback(
+    async (options?: { reloadYears?: boolean; clearCache?: boolean }) => {
+      if (!hasApiConfig(apiConfig)) return;
+      if (options?.clearCache) {
+        await bootstrapData(apiConfig, selectedYear);
+        return;
+      }
+      const [sumData, mData, fetchedYears] = await Promise.all([
+        apiGetSummary(apiConfig),
+        apiGetMeta(apiConfig),
+        options?.reloadYears ? apiGetYears(apiConfig) : Promise.resolve(years),
+      ]);
+      if (fetchedYears.length > 0) setYears(fetchedYears);
+      setSummaryRows(sumData);
+      setMetaRows(mData);
+    },
+    [apiConfig, bootstrapData, selectedYear, years]
+  );
+
+  // --- Security Auth Gate: Never render internal UI while checking or locked ---
+  if (authState === 'checking') {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
+        <div className="w-full max-w-xs bg-white border border-slate-200 rounded-2xl p-8 text-center shadow-sm">
+          <div className="w-12 h-12 rounded-2xl bg-slate-900 text-white flex items-center justify-center mx-auto mb-4">
+            <Lock className="w-5 h-5" />
+          </div>
+          <h1 className="text-base font-bold text-slate-900">스마트 가계부</h1>
+          <div className="mt-4 flex items-center justify-center gap-2 text-xs text-slate-500">
+            <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+            <span>보안 인증을 확인하고 있습니다...</span>
+          </div>
+        </div>
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </div>
+    );
+  }
+
+  if (authState === 'locked') {
+    return (
+      <>
+        <LoginLockScreen
+          initialNotice={lockNotice}
+          onUnlocked={handleUnlocked}
+        />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
+  const isConfigured = hasApiConfig(apiConfig);
+  const currentTransactions = txCache[selectedYear] || [];
+  const activeTabMeta =
+    NAV_ITEMS.find((item) => item.id === activeTab) || NAV_ITEMS[0];
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
+      {/* Desktop Left Sidebar */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-30">
+        <div className="h-16 px-6 flex items-center gap-2.5 border-b border-slate-200 shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+            <Wallet className="w-4 h-4" />
+          </div>
+          <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
+            스마트 가계부
+          </span>
+        </div>
+
+        <nav className="flex-1 px-3 py-5 space-y-1">
+          {NAV_ITEMS.map(({ id, label, Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => navigateTab(id)}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-slate-200 space-y-3">
+          <div className="px-2 text-xs text-slate-500">
+            <p className="font-medium text-slate-700">구글 시트 연동됨</p>
+            <p className="font-mono-num text-[11px] text-slate-400 mt-0.5">
+              보유 연도: {years.length}개 ({years[0]}년 최신)
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleLogoutLock}
+            className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap"
+          >
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span>로그아웃 (잠금)</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0 lg:pl-64 pb-20 lg:pb-0">
+        {/* Top Bar */}
+        <header className="sticky top-0 z-20 h-14 lg:h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0 lg:hidden">
+              <Wallet className="w-3.5 h-3.5" />
+            </div>
+            <h1 className="text-base lg:text-lg font-bold tracking-tight text-slate-900 truncate">
+              {activeTabMeta.label}
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleOpenAddModal()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>거래 추가</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLogoutLock}
+              aria-label="로그아웃 및 잠금"
+              title="로그아웃 (잠금)"
+              className="lg:hidden inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>잠금</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Main Viewport */}
+        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          {activeTab === 'dashboard' && (
+            <DashboardTab
+              years={years}
+              selectedYear={selectedYear}
+              selectedMonth={selectedMonth}
+              transactions={currentTransactions}
+              summaryRows={summaryRows}
+              metaRows={metaRows}
+              loading={loading}
+              isConfigured={isConfigured}
+              onYearChange={handleYearChange}
+              onMonthChange={setSelectedMonth}
+              onRefresh={handleRefreshCurrent}
+              onOpenSettings={() => navigateTab('settings')}
+              onInspectCategory={(major) => {
+                setPendingMajorFilter(major);
+                navigateTab('transactions');
+              }}
+            />
+          )}
+
+          {activeTab === 'transactions' && (
+            <TransactionsTab
+              years={years}
+              selectedYear={selectedYear}
+              transactions={currentTransactions}
+              metaRows={metaRows}
+              loading={loading}
+              isConfigured={isConfigured}
+              initialMajorFilter={pendingMajorFilter}
+              onClearInitialMajorFilter={() => setPendingMajorFilter('')}
+              onYearChange={handleYearChange}
+              onAddTransaction={() => handleOpenAddModal()}
+              onEditTransaction={handleOpenEditModal}
+              onDeleteTransaction={handleDeleteTransaction}
+              onOpenSettings={() => navigateTab('settings')}
+            />
+          )}
+
+          {activeTab === 'calendar' && (
+            <CalendarTab
+              years={years}
+              selectedYear={selectedYear}
+              transactions={currentTransactions}
+              loading={loading}
+              isConfigured={isConfigured}
+              onYearChange={handleYearChange}
+              onAddTransactionForDate={(dateISO) => handleOpenAddModal(dateISO)}
+              onEditTransaction={handleOpenEditModal}
+              onDeleteTransaction={handleDeleteTransaction}
+              onOpenSettings={() => navigateTab('settings')}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsTab
+              apiConfig={apiConfig}
+              metaRows={metaRows}
+              summaryRows={summaryRows}
+              transactions={currentTransactions}
+              onConfigSaved={handleConfigSaved}
+              onConfigCleared={handleConfigCleared}
+              onDataMutated={handleDataMutated}
+              onShowToast={showToast}
+              onRequestConfirm={requestConfirm}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Tab Bar */}
+      <nav
+        aria-label="모바일 하단 메뉴"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 grid grid-cols-4 h-16"
+      >
+        {NAV_ITEMS.map(({ id, mobileLabel, Icon }) => {
+          const active = activeTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => navigateTab(id)}
+              className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors ${
+                active ? 'text-blue-600' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span className="whitespace-nowrap">{mobileLabel}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Modals & Toasts */}
+      <TransactionModal
+        isOpen={txModalOpen}
+        editingTransaction={editingTx}
+        defaultDate={modalDefaultDate}
+        metaRows={metaRows}
+        existingTransactions={currentTransactions}
+        onClose={() => setTxModalOpen(false)}
+        onSave={handleSaveTransaction}
+      />
+
+      <ConfirmModal
+        modal={confirmModal}
+        onClose={() => setConfirmModal(null)}
+      />
+
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+    </div>
+  );
+}

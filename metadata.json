@@ -1,0 +1,6 @@
+{
+  "name": "스마트 가계부",
+  "description": "구글 시트(Google Apps Script) 연동 개인용 스마트 가계부 웹 앱. 대시보드, 거래내역 관리, 달력 조회, 네이버 가계부 엑셀 마이그레이션을 지원합니다.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

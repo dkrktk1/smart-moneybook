@@ -1,0 +1,352 @@
+import {
+  ApiConfig,
+  BudgetItem,
+  MetaRow,
+  SummaryRow,
+  Transaction,
+  TransactionDraft,
+} from '../types/ledger';
+import {
+  normalizeMetaRow,
+  normalizeSummaryRow,
+  normalizeTransaction,
+} from '../utils/format';
+
+export const DEFAULT_GAS_URL =
+  'https://script.google.com/macros/s/AKfycbzdttTQ2kppw17fbYEGakLkBanh5Txwc3x7v7zDLJVFUhOcftMHeSmGANAcb7nb1O4Y_A/exec';
+
+const STORAGE_URL_KEY = 'smart_ledger_gas_url';
+const STORAGE_TOKEN_KEY = 'smart_ledger_gas_token';
+
+export function loadGasUrl(): string {
+  try {
+    const saved = (localStorage.getItem(STORAGE_URL_KEY) || '').trim();
+    return saved || DEFAULT_GAS_URL;
+  } catch {
+    return DEFAULT_GAS_URL;
+  }
+}
+
+export function saveGasUrl(url: string): void {
+  const trimmed = url.trim();
+  if (!trimmed || trimmed === DEFAULT_GAS_URL) {
+    localStorage.removeItem(STORAGE_URL_KEY);
+  } else {
+    localStorage.setItem(STORAGE_URL_KEY, trimmed);
+  }
+}
+
+export function loadStoredToken(): { token: string; remember: boolean } {
+  try {
+    const localToken = (localStorage.getItem(STORAGE_TOKEN_KEY) || '').trim();
+    if (localToken) {
+      return { token: localToken, remember: true };
+    }
+    const sessionToken = (sessionStorage.getItem(STORAGE_TOKEN_KEY) || '').trim();
+    if (sessionToken) {
+      return { token: sessionToken, remember: false };
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return { token: '', remember: false };
+}
+
+export function saveAuthToken(token: string, remember: boolean): void {
+  const trimmed = token.trim();
+  if (remember) {
+    localStorage.setItem(STORAGE_TOKEN_KEY, trimmed);
+    sessionStorage.removeItem(STORAGE_TOKEN_KEY);
+  } else {
+    sessionStorage.setItem(STORAGE_TOKEN_KEY, trimmed);
+    localStorage.removeItem(STORAGE_TOKEN_KEY);
+  }
+}
+
+export function clearAuthTokens(): void {
+  try {
+    localStorage.removeItem(STORAGE_TOKEN_KEY);
+    sessionStorage.removeItem(STORAGE_TOKEN_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function loadApiConfig(): ApiConfig {
+  return {
+    url: loadGasUrl(),
+    token: loadStoredToken().token,
+  };
+}
+
+export function saveApiConfig(config: ApiConfig, remember?: boolean): void {
+  saveGasUrl(config.url);
+  const useRemember =
+    typeof remember === 'boolean' ? remember : loadStoredToken().remember;
+  saveAuthToken(config.token, useRemember);
+}
+
+export function clearApiConfig(): void {
+  clearAuthTokens();
+  try {
+    localStorage.removeItem(STORAGE_URL_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function hasApiConfig(config: ApiConfig): boolean {
+  return Boolean(config.url.trim() && config.token.trim());
+}
+
+function buildGetUrl(baseUrl: string, params: Record<string, string>): string {
+  const trimmed = baseUrl.trim();
+  const separator = trimmed.includes('?') ? '&' : '?';
+  const query = Object.entries(params)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join('&');
+  return `${trimmed}${separator}${query}`;
+}
+
+async function parseGasResponse<T>(response: Response): Promise<T> {
+  const text = await response.text();
+  let json: Record<string, unknown>;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    if (!response.ok) {
+      throw new Error(`서버 응답 오류 (HTTP ${response.status})`);
+    }
+    throw new Error(
+      'Apps Script 응답을 JSON으로 파싱할 수 없습니다. 웹 앱 배포 권한("모든 사용자")과 URL을 확인해 주세요.'
+    );
+  }
+
+  if (json.ok === false) {
+    const errMsg =
+      String(json.error || json.message || '요청 처리 중 오류가 발생했습니다.');
+    throw new Error(errMsg);
+  }
+
+  return json as unknown as T;
+}
+
+async function gasGet<T>(
+  config: ApiConfig,
+  params: Record<string, string>
+): Promise<T> {
+  if (!hasApiConfig(config)) {
+    throw new Error('Apps Script 웹 앱 URL과 API 비밀번호를 먼저 설정해 주세요.');
+  }
+
+  const url = buildGetUrl(config.url, {
+    ...params,
+    token: config.token.trim(),
+  });
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'GET',
+      redirect: 'follow',
+    });
+  } catch {
+    throw new Error(
+      '네트워크 연결에 실패했습니다. 웹 앱 URL이 올바른지, 인터넷 연결 상태를 확인해 주세요.'
+    );
+  }
+
+  return parseGasResponse<T>(response);
+}
+
+async function gasPost<T>(
+  config: ApiConfig,
+  action: string,
+  payload: Record<string, unknown> = {}
+): Promise<T> {
+  if (!hasApiConfig(config)) {
+    throw new Error('Apps Script 웹 앱 URL과 API 비밀번호를 먼저 설정해 주세요.');
+  }
+
+  let response: Response;
+  try {
+    // CORS bypass for Google Apps Script: MUST use text/plain;charset=utf-8
+    response = await fetch(config.url.trim(), {
+      method: 'POST',
+      redirect: 'follow',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify({
+        action,
+        token: config.token.trim(),
+        ...payload,
+      }),
+    });
+  } catch {
+    throw new Error(
+      'POST 요청 전송에 실패했습니다. Apps Script 배포 URL과 네트워크 상태를 확인해 주세요.'
+    );
+  }
+
+  return parseGasResponse<T>(response);
+}
+
+// --- GET Endpoints ---
+
+export interface PingResponse {
+  ok: boolean;
+  message: string;
+  years: string[];
+}
+
+export async function apiPing(config: ApiConfig): Promise<PingResponse> {
+  const res = await gasGet<PingResponse>(config, { action: 'ping' });
+  const years = Array.isArray(res.years)
+    ? [...res.years].map(String).sort((a, b) => b.localeCompare(a))
+    : [];
+  return {
+    ok: true,
+    message: res.message || '구글 시트 API 연결 성공',
+    years,
+  };
+}
+
+export async function apiGetYears(config: ApiConfig): Promise<string[]> {
+  const res = await gasGet<{ ok: boolean; years?: unknown[] }>(config, {
+    action: 'get_years',
+  });
+  const years = Array.isArray(res.years) ? res.years.map(String) : [];
+  return [...new Set(years)].sort((a, b) => b.localeCompare(a));
+}
+
+export async function apiGetTransactions(
+  config: ApiConfig,
+  year: string
+): Promise<Transaction[]> {
+  const res = await gasGet<{
+    ok: boolean;
+    year?: string;
+    data?: Record<string, unknown>[];
+  }>(config, {
+    action: 'get_transactions',
+    year,
+  });
+  const rows = Array.isArray(res.data) ? res.data : [];
+  return rows.map((row, idx) => normalizeTransaction(row, idx));
+}
+
+export async function apiGetSummary(config: ApiConfig): Promise<SummaryRow[]> {
+  const res = await gasGet<{
+    ok: boolean;
+    data?: Record<string, unknown>[];
+  }>(config, {
+    action: 'get_summary',
+  });
+  const rows = Array.isArray(res.data) ? res.data : [];
+  return rows.map((row) => normalizeSummaryRow(row));
+}
+
+export async function apiGetMeta(config: ApiConfig): Promise<MetaRow[]> {
+  const res = await gasGet<{
+    ok: boolean;
+    data?: Record<string, unknown>[];
+  }>(config, {
+    action: 'get_meta',
+  });
+  const rows = Array.isArray(res.data) ? res.data : [];
+  return rows.map((row) => normalizeMetaRow(row));
+}
+
+// --- POST Endpoints ---
+
+export interface BatchUploadResponse {
+  ok: boolean;
+  year: string;
+  inserted: number;
+  skipped: number;
+}
+
+export async function apiBatchUpload(
+  config: ApiConfig,
+  year: string,
+  rows: TransactionDraft[]
+): Promise<BatchUploadResponse> {
+  const res = await gasPost<BatchUploadResponse>(config, 'batch_upload', {
+    year,
+    rows,
+  });
+  return {
+    ok: true,
+    year: String(res.year ?? year),
+    inserted: Number(res.inserted ?? 0),
+    skipped: Number(res.skipped ?? 0),
+  };
+}
+
+export async function apiAddTransaction(
+  config: ApiConfig,
+  row: TransactionDraft
+): Promise<Transaction> {
+  const res = await gasPost<{ ok: boolean; data?: Record<string, unknown> }>(
+    config,
+    'add_transaction',
+    { row }
+  );
+  return normalizeTransaction(res.data || (row as unknown as Record<string, unknown>));
+}
+
+export async function apiUpdateTransaction(
+  config: ApiConfig,
+  oldYear: string,
+  row: Transaction
+): Promise<Transaction> {
+  const res = await gasPost<{ ok: boolean; data?: Record<string, unknown> }>(
+    config,
+    'update_transaction',
+    { oldYear, row }
+  );
+  return normalizeTransaction(res.data || (row as unknown as Record<string, unknown>));
+}
+
+export async function apiDeleteTransaction(
+  config: ApiConfig,
+  year: string,
+  id: string
+): Promise<boolean> {
+  const res = await gasPost<{ ok: boolean; deleted?: boolean }>(
+    config,
+    'delete_transaction',
+    { year, id }
+  );
+  return res.deleted !== false;
+}
+
+export async function apiSaveBudgets(
+  config: ApiConfig,
+  budgets: BudgetItem[]
+): Promise<boolean> {
+  await gasPost<{ ok: boolean }>(config, 'save_budgets', { budgets });
+  return true;
+}
+
+export interface RebuildSummaryResponse {
+  ok: boolean;
+  totalTransactions: number;
+  summaryRows: number;
+  years: string[];
+}
+
+export async function apiRebuildSummary(
+  config: ApiConfig
+): Promise<RebuildSummaryResponse> {
+  const res = await gasPost<RebuildSummaryResponse>(config, 'rebuild_summary');
+  return {
+    ok: true,
+    totalTransactions: Number(res.totalTransactions ?? 0),
+    summaryRows: Number(res.summaryRows ?? 0),
+    years: Array.isArray(res.years)
+      ? res.years.map(String).sort((a, b) => b.localeCompare(a))
+      : [],
+  };
+}
