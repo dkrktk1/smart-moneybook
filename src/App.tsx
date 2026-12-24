@@ -83,7 +83,7 @@ type AuthState = 'locked' | 'authenticated';
 
 function getInitialTabFromHash(): TabId {
   const hash = window.location.hash.replace(/^#\/?/, '').trim() as TabId;
-  return VALID_TABS.includes(hash) ? hash : 'dashboard';
+  return VALID_TABS.includes(hash) ? hash : 'transactions';
 }
 
 const NAV_ITEMS: Array<{
