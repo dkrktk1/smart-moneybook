@@ -97,7 +97,7 @@ export const LoginLockScreen: React.FC<LoginLockScreenProps> = ({
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-7 space-y-5">
+        <form onSubmit={handleSubmit} autoComplete="off" className="p-7 space-y-5">
           {initialNotice && !errorMessage && (
             <div
               role="status"
@@ -109,15 +109,16 @@ export const LoginLockScreen: React.FC<LoginLockScreenProps> = ({
 
           <div>
             <label
-              htmlFor="login-pin"
+              htmlFor="unlock-access-code"
               className="block text-xs font-semibold text-slate-700 mb-1.5"
             >
               비밀번호 (PIN)
             </label>
             <div className="relative">
               <input
-                id="login-pin"
-                type={showToken ? 'text' : 'password'}
+                id="unlock-access-code"
+                name="unlock_access_code"
+                type="text"
                 value={token}
                 onChange={(e) => {
                   setToken(e.target.value);
@@ -126,12 +127,23 @@ export const LoginLockScreen: React.FC<LoginLockScreenProps> = ({
                 placeholder="API 비밀번호를 입력하세요"
                 autoFocus
                 autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                enterKeyHint="go"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-bwignore="true"
+                data-form-type="other"
                 disabled={submitting}
-                className="w-full h-11 pl-3.5 pr-11 text-sm text-slate-900 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-colors disabled:bg-slate-50"
+                className={`w-full h-11 pl-3.5 pr-11 text-base sm:text-sm text-slate-900 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-colors disabled:bg-slate-50 ${
+                  showToken ? '' : 'pin-masked'
+                }`}
               />
               <button
                 type="button"
                 onClick={() => setShowToken((prev) => !prev)}
+                aria-pressed={showToken}
                 aria-label={showToken ? '비밀번호 숨기기' : '비밀번호 보기'}
                 tabIndex={-1}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-700 rounded-lg transition-colors"

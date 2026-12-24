@@ -1476,6 +1476,70 @@ export default function App() {
     [apiConfig, requestConfirm, showToast, updateToast, beginSync, endSync]
   );
 
+  const handleUpdateTemplate = useCallback(
+    (oldTpl: Template, updatedDraft: TemplateDraft) => {
+      if (!hasApiConfig(apiConfig)) {
+        showToast('error', '인증 정보가 유효하지 않습니다.');
+        return;
+      }
+
+      const epoch = sessionEpochRef.current;
+      const tempId = generateClientUUID();
+      const optimisticTpl: Template = {
+        template_id: tempId,
+        ...updatedDraft,
+      };
+
+      // 1. Optimistic in-place update
+      setTemplates((prev) =>
+        prev.map((item) =>
+          item.template_id === oldTpl.template_id ? optimisticTpl : item
+        )
+      );
+
+      // 2. Non-blocking background add + delete old
+      const toastId = showToast('loading', '템플릿 수정 중...', undefined, {
+        persist: true,
+      });
+      beginSync();
+
+      void (async () => {
+        try {
+          const created = await apiAddTemplate(apiConfig, updatedDraft);
+          await apiDeleteTemplate(apiConfig, oldTpl.template_id);
+          if (epoch !== sessionEpochRef.current) return;
+
+          setTemplates((prev) =>
+            prev.map((item) => (item.template_id === tempId ? created : item))
+          );
+          updateToast(
+            toastId,
+            'success',
+            '수정 완료',
+            `'${created.템플릿명}' 템플릿이 수정되었습니다.`
+          );
+        } catch (err) {
+          if (epoch !== sessionEpochRef.current) return;
+
+          // Rollback to original template
+          setTemplates((prev) =>
+            prev.map((item) => (item.template_id === tempId ? oldTpl : item))
+          );
+          updateToast(
+            toastId,
+            'error',
+            '템플릿 수정 실패',
+            err instanceof Error ? err.message : '오류가 발생했습니다.',
+            5000
+          );
+        } finally {
+          endSync(epoch);
+        }
+      })();
+    },
+    [apiConfig, showToast, updateToast, beginSync, endSync]
+  );
+
   // --- Settings callbacks ---
   const handleConfigSaved = useCallback(
     async (nextConfig: ApiConfig) => {
@@ -1798,6 +1862,7 @@ export default function App() {
         onClose={() => setTxModalOpen(false)}
         onSave={handleSaveTransaction}
         onAddTemplate={handleAddTemplate}
+        onUpdateTemplate={handleUpdateTemplate}
         onDeleteTemplate={handleDeleteTemplate}
       />
 

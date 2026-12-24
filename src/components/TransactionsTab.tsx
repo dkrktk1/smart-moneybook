@@ -212,6 +212,47 @@ export const TransactionsTab: React.FC<TransactionsTabProps> = ({
     return filteredTransactions.slice(start, start + PAGE_SIZE);
   }, [filteredTransactions, safePage]);
 
+  const groupedByDate = useMemo(() => {
+    const weekdays = ['일', '월', '화', '수', '목', '금', '토'];
+    const formatDisplayDate = (dateISO: string): string => {
+      const parts = dateISO.split('-').map(Number);
+      if (parts.length !== 3 || parts.some(Number.isNaN)) return dateISO;
+      const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+      return `${parts[0]}년 ${parts[1]}월 ${parts[2]}일 (${weekdays[dt.getDay()]})`;
+    };
+
+    const map = new Map<
+      string,
+      {
+        date: string;
+        displayDate: string;
+        income: number;
+        expense: number;
+        items: Transaction[];
+      }
+    >();
+
+    for (const tx of pagedRows) {
+      const key = tx.날짜 || '날짜 미상';
+      let group = map.get(key);
+      if (!group) {
+        group = {
+          date: key,
+          displayDate: formatDisplayDate(key),
+          income: 0,
+          expense: 0,
+          items: [],
+        };
+        map.set(key, group);
+      }
+      if (tx.구분 === '수입') group.income += tx.금액;
+      else group.expense += tx.금액;
+      group.items.push(tx);
+    }
+
+    return [...map.values()];
+  }, [pagedRows]);
+
   const hasActiveFilters =
     monthFilter !== currentMonthStr ||
     typeFilter !== 'all' ||
@@ -508,193 +549,252 @@ export const TransactionsTab: React.FC<TransactionsTabProps> = ({
           </div>
         ) : (
           <>
-            {/* Desktop Table */}
-            <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 bg-white">
-                    <th className="py-3 pl-5 pr-3 whitespace-nowrap">날짜</th>
-                    <th className="py-3 px-3 whitespace-nowrap">구분</th>
-                    <th className="py-3 px-3 whitespace-nowrap">분류</th>
-                    <th className="py-3 px-3">사용처 / 내역</th>
-                    <th className="py-3 px-3 whitespace-nowrap">결제수단</th>
-                    <th className="py-3 px-3 text-right whitespace-nowrap">금액</th>
-                    <th className="py-3 pl-3 pr-5 text-right whitespace-nowrap">관리</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {pagedRows.map((tx) => {
-                    const waste = isWasteValue(tx.낭비);
-                    const paymentText = [tx.통장, tx.카드분류]
-                      .filter(Boolean)
-                      .join(' · ');
-
-                    return (
-                      <tr
-                        key={tx.id}
-                        className="hover:bg-slate-50/80 transition-colors group"
-                      >
-                        <td className="py-3 pl-5 pr-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">
-                          {tx.날짜}
-                        </td>
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <span
-                            className={`text-xs font-semibold ${
-                              tx.구분 === '수입' ? 'text-blue-600' : 'text-red-600'
-                            }`}
-                          >
-                            {tx.구분}
-                          </span>
-                        </td>
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <div className="text-xs font-medium text-slate-800">
-                            {tx.대분류}
-                          </div>
-                          {tx.소분류 && (
-                            <div className="text-[11px] text-slate-400">
-                              {tx.소분류}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-3 px-3 max-w-xs">
-                          <div className="flex items-center gap-2">
-                            <span className="font-medium text-slate-900 truncate">
-                              {tx.사용처 || tx.내역 || '-'}
-                            </span>
-                            {waste && (
-                              <span className="text-[11px] font-semibold text-orange-600 shrink-0">
-                                낭비
-                              </span>
-                            )}
-                          </div>
-                          {(tx.사용처 && tx.내역) || tx.태그 ? (
-                            <div className="text-xs text-slate-500 truncate mt-0.5">
-                              {tx.사용처 && tx.내역 ? tx.내역 : ''}
-                              {tx.사용처 && tx.내역 && tx.태그 ? ' · ' : ''}
-                              {tx.태그 && (
-                                <span className="text-slate-400">{tx.태그}</span>
-                              )}
-                            </div>
-                          ) : null}
-                        </td>
-                        <td className="py-3 px-3 text-xs text-slate-600 whitespace-nowrap">
-                          {paymentText || '-'}
-                        </td>
-                        <td className="py-3 px-3 text-right whitespace-nowrap">
-                          <div
-                            className={`font-mono-num font-semibold ${
-                              tx.구분 === '수입' ? 'text-blue-600' : 'text-slate-900'
-                            }`}
-                          >
-                            {tx.구분 === '수입' ? '+' : '-'}
-                            {formatKRW(tx.금액)}
-                          </div>
-                          {tx.구분 === '지출' && (tx.현금 > 0 || tx.카드 > 0) && (
-                            <div className="text-[11px] font-mono-num text-slate-400">
-                              {tx.현금 > 0 && `현금 ${tx.현금.toLocaleString('ko-KR')}`}
-                              {tx.현금 > 0 && tx.카드 > 0 && ' · '}
-                              {tx.카드 > 0 && `카드 ${tx.카드.toLocaleString('ko-KR')}`}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-3 pl-3 pr-5 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => onEditTransaction(tx)}
-                              title="수정"
-                              aria-label="거래 수정"
-                              className="p-1.5 text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteTransaction(tx)}
-                              title="삭제"
-                              aria-label="거래 삭제"
-                              className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Mobile Card List */}
-            <div className="md:hidden divide-y divide-slate-100">
-              {pagedRows.map((tx) => {
-                const waste = isWasteValue(tx.낭비);
-                const paymentText = [tx.통장, tx.카드분류].filter(Boolean).join(' · ');
-
-                return (
-                  <div key={tx.id} className="p-4 space-y-2">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-xs text-slate-500">
-                          <span className="font-mono-num">{tx.날짜}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{tx.분류}</span>
-                          {waste && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-semibold text-orange-600">낭비</span>
-                            </>
-                          )}
-                        </div>
-                        <p className="text-sm font-semibold text-slate-900 mt-0.5 truncate">
-                          {tx.사용처 || tx.내역 || '-'}
-                        </p>
-                        {tx.사용처 && tx.내역 && (
-                          <p className="text-xs text-slate-500 truncate">{tx.내역}</p>
-                        )}
-                      </div>
-                      <div className="text-right shrink-0">
-                        <p
-                          className={`text-sm font-bold font-mono-num ${
-                            tx.구분 === '수입' ? 'text-blue-600' : 'text-red-600'
-                          }`}
-                        >
-                          {tx.구분 === '수입' ? '+' : '-'}
-                          {formatKRW(tx.금액)}
-                        </p>
-                        {paymentText && (
-                          <p className="text-[11px] text-slate-400 mt-0.5">
-                            {paymentText}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between pt-1">
-                      <span className="text-[11px] text-slate-400 truncate">
-                        {tx.태그 || ''}
+            {/* Desktop Date-Grouped List */}
+            <div className="hidden md:block divide-y divide-slate-200">
+              {groupedByDate.map((group) => (
+                <section key={group.date} aria-label={group.displayDate}>
+                  <div className="px-5 py-2.5 bg-slate-50/90 border-b border-slate-100 flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-800">
+                        {group.displayDate}
                       </span>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onEditTransaction(tx)}
-                          className="text-xs font-medium text-slate-600 hover:text-slate-900 px-2 py-1 rounded hover:bg-slate-100"
-                        >
-                          수정
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteTransaction(tx)}
-                          className="text-xs font-medium text-red-600 hover:text-red-700 px-2 py-1 rounded hover:bg-red-50"
-                        >
-                          삭제
-                        </button>
-                      </div>
+                      <span className="text-[11px] font-mono-num text-slate-400">
+                        {group.items.length}건
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3 text-xs font-mono-num">
+                      {group.income > 0 && (
+                        <span className="font-semibold text-blue-600">
+                          +{formatKRW(group.income)}
+                        </span>
+                      )}
+                      {group.expense > 0 && (
+                        <span className="font-semibold text-red-600">
+                          -{formatKRW(group.expense)}
+                        </span>
+                      )}
                     </div>
                   </div>
-                );
-              })}
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <tbody className="divide-y divide-slate-100 text-sm">
+                        {group.items.map((tx) => {
+                          const waste = isWasteValue(tx.낭비);
+                          const paymentText = [tx.통장, tx.카드분류]
+                            .filter(Boolean)
+                            .join(' · ');
+
+                          return (
+                            <tr
+                              key={tx.id}
+                              className="hover:bg-slate-50/80 transition-colors group"
+                            >
+                              <td className="py-3 pl-5 pr-3 w-16 whitespace-nowrap">
+                                <span
+                                  className={`text-xs font-semibold ${
+                                    tx.구분 === '수입'
+                                      ? 'text-blue-600'
+                                      : 'text-red-600'
+                                  }`}
+                                >
+                                  {tx.구분}
+                                </span>
+                              </td>
+                              <td className="py-3 px-3 w-40 whitespace-nowrap">
+                                <div className="text-xs font-medium text-slate-800">
+                                  {tx.대분류}
+                                </div>
+                                {tx.소분류 && (
+                                  <div className="text-[11px] text-slate-400">
+                                    {tx.소분류}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-3 px-3 max-w-xs">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-medium text-slate-900 truncate">
+                                    {tx.사용처 || tx.내역 || '-'}
+                                  </span>
+                                  {waste && (
+                                    <span className="text-[11px] font-semibold text-orange-600 shrink-0">
+                                      낭비
+                                    </span>
+                                  )}
+                                </div>
+                                {(tx.사용처 && tx.내역) || tx.태그 ? (
+                                  <div className="text-xs text-slate-500 truncate mt-0.5">
+                                    {tx.사용처 && tx.내역 ? tx.내역 : ''}
+                                    {tx.사용처 && tx.내역 && tx.태그 ? ' · ' : ''}
+                                    {tx.태그 && (
+                                      <span className="text-slate-400">
+                                        {tx.태그}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : null}
+                              </td>
+                              <td className="py-3 px-3 w-36 text-xs text-slate-600 whitespace-nowrap">
+                                {paymentText || '-'}
+                              </td>
+                              <td className="py-3 px-3 w-40 text-right whitespace-nowrap">
+                                <div
+                                  className={`font-mono-num font-semibold ${
+                                    tx.구분 === '수입'
+                                      ? 'text-blue-600'
+                                      : 'text-slate-900'
+                                  }`}
+                                >
+                                  {tx.구분 === '수입' ? '+' : '-'}
+                                  {formatKRW(tx.금액)}
+                                </div>
+                                {tx.구분 === '지출' &&
+                                  (tx.현금 > 0 || tx.카드 > 0) && (
+                                    <div className="text-[11px] font-mono-num text-slate-400">
+                                      {tx.현금 > 0 &&
+                                        `현금 ${tx.현금.toLocaleString('ko-KR')}`}
+                                      {tx.현금 > 0 && tx.카드 > 0 && ' · '}
+                                      {tx.카드 > 0 &&
+                                        `카드 ${tx.카드.toLocaleString('ko-KR')}`}
+                                    </div>
+                                  )}
+                              </td>
+                              <td className="py-3 pl-3 pr-5 w-24 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => onEditTransaction(tx)}
+                                    title="수정"
+                                    aria-label="거래 수정"
+                                    className="p-1.5 text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteTransaction(tx)}
+                                    title="삭제"
+                                    aria-label="거래 삭제"
+                                    className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              ))}
+            </div>
+
+            {/* Mobile Date-Grouped Card List */}
+            <div className="md:hidden divide-y divide-slate-200">
+              {groupedByDate.map((group) => (
+                <section key={group.date} aria-label={group.displayDate}>
+                  <div className="px-4 py-2.5 bg-slate-50/90 border-b border-slate-100 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-bold text-slate-800">
+                        {group.displayDate}
+                      </span>
+                      <span className="text-[11px] font-mono-num text-slate-400">
+                        {group.items.length}건
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 text-xs font-mono-num">
+                      {group.income > 0 && (
+                        <span className="font-semibold text-blue-600">
+                          +{formatKRW(group.income)}
+                        </span>
+                      )}
+                      {group.expense > 0 && (
+                        <span className="font-semibold text-red-600">
+                          -{formatKRW(group.expense)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-slate-100">
+                    {group.items.map((tx) => {
+                      const waste = isWasteValue(tx.낭비);
+                      const paymentText = [tx.통장, tx.카드분류]
+                        .filter(Boolean)
+                        .join(' · ');
+
+                      return (
+                        <div key={tx.id} className="px-4 py-3 space-y-1.5">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                                <span>{tx.분류}</span>
+                                {waste && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-semibold text-orange-600">
+                                      낭비
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                              <p className="text-sm font-semibold text-slate-900 mt-0.5 truncate">
+                                {tx.사용처 || tx.내역 || '-'}
+                              </p>
+                              {tx.사용처 && tx.내역 && (
+                                <p className="text-xs text-slate-500 truncate">
+                                  {tx.내역}
+                                </p>
+                              )}
+                            </div>
+                            <div className="text-right shrink-0">
+                              <p
+                                className={`text-sm font-bold font-mono-num ${
+                                  tx.구분 === '수입'
+                                    ? 'text-blue-600'
+                                    : 'text-red-600'
+                                }`}
+                              >
+                                {tx.구분 === '수입' ? '+' : '-'}
+                                {formatKRW(tx.금액)}
+                              </p>
+                              {paymentText && (
+                                <p className="text-[11px] text-slate-400 mt-0.5">
+                                  {paymentText}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between pt-0.5">
+                            <span className="text-[11px] text-slate-400 truncate">
+                              {tx.태그 || ''}
+                            </span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => onEditTransaction(tx)}
+                                className="text-xs font-medium text-slate-600 hover:text-slate-900 px-2 py-1 rounded hover:bg-slate-100"
+                              >
+                                수정
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteTransaction(tx)}
+                                className="text-xs font-medium text-red-600 hover:text-red-700 px-2 py-1 rounded hover:bg-red-50"
+                              >
+                                삭제
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
             </div>
 
             {/* Pagination */}

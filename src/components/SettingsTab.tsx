@@ -566,15 +566,27 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <div className="relative">
                 <input
                   id="gas-token"
-                  type={showToken ? 'text' : 'password'}
+                  name="gas_access_code"
+                  type="text"
                   value={tokenInput}
                   onChange={(e) => setTokenInput(e.target.value)}
                   placeholder="API 비밀번호 입력"
-                  className="w-full h-10 pl-3 pr-10 text-sm text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                  className={`w-full h-10 pl-3 pr-10 text-sm text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 ${
+                    showToken ? '' : 'pin-masked'
+                  }`}
                 />
                 <button
                   type="button"
                   onClick={() => setShowToken((prev) => !prev)}
+                  aria-pressed={showToken}
                   aria-label={showToken ? '비밀번호 숨기기' : '비밀번호 보기'}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
                 >

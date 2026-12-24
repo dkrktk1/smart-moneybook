@@ -28,6 +28,20 @@
   font-variant-numeric: tabular-nums;
 }
 
+.pin-masked {
+  -webkit-text-security: disc;
+  text-security: disc;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
