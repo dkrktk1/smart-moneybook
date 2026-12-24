@@ -75,13 +75,15 @@ export function usePWAInstall() {
     const promptEvent = deferredPrompt || capturedPrompt;
     if (!promptEvent) return false;
 
+    // BeforeInstallPromptEvent is single-use; clear it once prompt() is called
+    capturedPrompt = null;
+    setDeferredPrompt(null);
+    notifyListeners();
+
     await promptEvent.prompt();
     const { outcome } = await promptEvent.userChoice;
     if (outcome === 'accepted') {
-      capturedPrompt = null;
-      setDeferredPrompt(null);
       setIsInstalled(true);
-      notifyListeners();
       return true;
     }
     return false;

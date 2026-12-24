@@ -16,8 +16,7 @@ export function getRemainingMonths(maturityDateISO: string): number {
   const now = new Date();
   const yearDiff = y - now.getFullYear();
   const monthDiff = m - (now.getMonth() + 1);
-  const dayAdjust = d >= now.getDate() ? 0 : -1;
-  const total = yearDiff * 12 + monthDiff + (dayAdjust < 0 ? 0 : 1);
+  const total = yearDiff * 12 + monthDiff + (d > now.getDate() ? 1 : 0);
   return Math.max(1, total);
 }
 

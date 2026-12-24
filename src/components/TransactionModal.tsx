@@ -242,6 +242,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     }
   };
 
+  const separatedCategoriesRef = React.useRef(separatedCategories);
+  separatedCategoriesRef.current = separatedCategories;
+
   useEffect(() => {
     if (!isOpen) return;
     setFormError('');
@@ -259,7 +262,33 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setCardStr(editingTransaction.카드 ? String(editingTransaction.카드) : '');
       setBank(editingTransaction.통장 || '');
       setCardType(editingTransaction.카드분류 || '');
-      applyCategoryToControls(editingTransaction.분류 || '', txType);
+      const catalog =
+        txType === '수입'
+          ? separatedCategoriesRef.current.income
+          : separatedCategoriesRef.current.expense;
+      const rawCat = editingTransaction.분류 || '';
+      if (!rawCat.trim()) {
+        setCategory('');
+        setSelectedMajor('');
+        setSelectedMinor('');
+        setCustomCategoryMode(false);
+      } else {
+        const catInfo = splitCategory(rawCat);
+        setCategory(catInfo.분류);
+        const majorExists = catalog.majors.includes(catInfo.대분류);
+        const minorsForMajor = majorExists ? catalog.byMajor[catInfo.대분류] || [] : [];
+        const minorMatches =
+          !catInfo.소분류 || minorsForMajor.includes(catInfo.소분류);
+        if (majorExists && minorMatches) {
+          setSelectedMajor(catInfo.대분류);
+          setSelectedMinor(catInfo.소분류);
+          setCustomCategoryMode(false);
+        } else {
+          setSelectedMajor('');
+          setSelectedMinor('');
+          setCustomCategoryMode(true);
+        }
+      }
       setTag(editingTransaction.태그 || '');
       setIsWaste(isWasteValue(editingTransaction.낭비));
       setLoanId(editingTransaction.loan_id || '');
@@ -281,7 +310,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setIsWaste(false);
       setLoanId('');
     }
-  }, [isOpen, editingTransaction, defaultDate, separatedCategories]);
+  }, [isOpen, editingTransaction?.id, defaultDate]);
 
   const parsedCategory = useMemo(() => splitCategory(category), [category]);
 

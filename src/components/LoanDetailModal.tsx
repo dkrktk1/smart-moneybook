@@ -57,7 +57,7 @@ export const LoanDetailModal: React.FC<LoanDetailModalProps> = ({
     setRemainingMonthsStr(String(getRemainingMonths(loan.만기일자)));
     setExtraMonthlyStr('');
     setLumpSumStr('');
-  }, [isOpen, loan]);
+  }, [isOpen, loan?.loan_id]);
 
   const sortedHistory = useMemo(() => {
     if (!loan) return [];

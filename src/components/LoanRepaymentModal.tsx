@@ -26,15 +26,18 @@ export const LoanRepaymentModal: React.FC<LoanRepaymentModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const bankOptionsRef = React.useRef(bankOptions);
+  bankOptionsRef.current = bankOptions;
+
   useEffect(() => {
     if (!isOpen || !loan) return;
     setError('');
     setDate(getTodayISO());
-    setAccount(bankOptions[0] || '');
+    setAccount(bankOptionsRef.current[0] || '');
     setPrincipalStr('');
     setInterestStr('');
     setMemo('');
-  }, [isOpen, loan, bankOptions]);
+  }, [isOpen, loan?.loan_id]);
 
   if (!isOpen || !loan) return null;
 

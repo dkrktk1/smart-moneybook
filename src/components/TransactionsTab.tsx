@@ -25,6 +25,7 @@ interface TransactionsTabProps {
   loading: boolean;
   isConfigured: boolean;
   initialMajorFilter?: string;
+  initialMonthFilter?: number | 'all' | null;
   onClearInitialMajorFilter?: () => void;
   onYearChange: (year: string) => void;
   onAddTransaction: () => void;
@@ -43,6 +44,7 @@ export const TransactionsTab: React.FC<TransactionsTabProps> = ({
   loading,
   isConfigured,
   initialMajorFilter,
+  initialMonthFilter,
   onClearInitialMajorFilter,
   onYearChange,
   onAddTransaction,
@@ -51,7 +53,13 @@ export const TransactionsTab: React.FC<TransactionsTabProps> = ({
   onOpenSettings,
 }) => {
   const currentMonthStr = String(new Date().getMonth() + 1);
-  const [monthFilter, setMonthFilter] = useState<string>(currentMonthStr);
+  const [monthFilter, setMonthFilter] = useState<string>(() =>
+    initialMonthFilter === 'all'
+      ? 'all'
+      : typeof initialMonthFilter === 'number'
+        ? String(initialMonthFilter)
+        : currentMonthStr
+  );
   const [typeFilter, setTypeFilter] = useState<'all' | '지출' | '수입'>('all');
   const [majorFilter, setMajorFilter] = useState<string>('all');
   const [paymentFilter, setPaymentFilter] = useState<string>('all');
@@ -63,10 +71,15 @@ export const TransactionsTab: React.FC<TransactionsTabProps> = ({
     if (initialMajorFilter) {
       setMajorFilter(initialMajorFilter);
       setTypeFilter('지출');
+      if (initialMonthFilter === 'all') {
+        setMonthFilter('all');
+      } else if (typeof initialMonthFilter === 'number') {
+        setMonthFilter(String(initialMonthFilter));
+      }
       setPage(1);
       onClearInitialMajorFilter?.();
     }
-  }, [initialMajorFilter, onClearInitialMajorFilter]);
+  }, [initialMajorFilter, initialMonthFilter, onClearInitialMajorFilter]);
 
   useEffect(() => {
     setPage(1);
@@ -186,10 +199,18 @@ export const TransactionsTab: React.FC<TransactionsTabProps> = ({
   }, [filteredTransactions]);
 
   const totalPages = Math.max(1, Math.ceil(filteredTransactions.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+
+  useEffect(() => {
+    if (page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [page, totalPages]);
+
   const pagedRows = useMemo(() => {
-    const start = (page - 1) * PAGE_SIZE;
+    const start = (safePage - 1) * PAGE_SIZE;
     return filteredTransactions.slice(start, start + PAGE_SIZE);
-  }, [filteredTransactions, page]);
+  }, [filteredTransactions, safePage]);
 
   const hasActiveFilters =
     monthFilter !== currentMonthStr ||

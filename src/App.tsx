@@ -138,6 +138,9 @@ export default function App() {
 
   // Deep-link filter when clicking category in Dashboard
   const [pendingMajorFilter, setPendingMajorFilter] = useState<string>('');
+  const [pendingMonthFilter, setPendingMonthFilter] = useState<
+    number | 'all' | null
+  >(null);
 
   // Modals & Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -171,7 +174,8 @@ export default function App() {
     setSyncCount((c) => c + 1);
   }, []);
 
-  const endSync = useCallback(() => {
+  const endSync = useCallback((epoch?: number) => {
+    if (epoch !== undefined && epoch !== sessionEpochRef.current) return;
     setSyncCount((c) => Math.max(0, c - 1));
   }, []);
 
@@ -324,7 +328,7 @@ export default function App() {
         if (epoch === sessionEpochRef.current) {
           setLoansLoading(false);
         }
-        endSync();
+        endSync(epoch);
       }
     },
     [apiConfig, beginSync, endSync, showToast]
@@ -480,7 +484,7 @@ export default function App() {
         if (epoch === sessionEpochRef.current) {
           setInitialBlockingLoading(false);
         }
-        endSync();
+        endSync(epoch);
       }
 
       // Stage 2: Non-blocking sequential background lazy loading
@@ -517,7 +521,7 @@ export default function App() {
         } catch {
           // Non-blocking background sync error; current month view stays usable
         } finally {
-          endSync();
+          endSync(epoch);
         }
       })();
     },
@@ -664,7 +668,7 @@ export default function App() {
         if (epoch === sessionEpochRef.current) {
           setYearLoading(false);
         }
-        endSync();
+        endSync(epoch);
       }
     },
     [apiConfig, beginSync, endSync, showToast]
@@ -723,7 +727,7 @@ export default function App() {
         err instanceof Error ? err.message : '오류가 발생했습니다.'
       );
     } finally {
-      endSync();
+      endSync(epoch);
     }
   }, [apiConfig, selectedYear, selectedMonth, currentMonthFallback, beginSync, endSync, showToast]);
 
@@ -742,7 +746,7 @@ export default function App() {
     } catch {
       // Non-blocking background sync
     } finally {
-      endSync();
+      endSync(epoch);
     }
   }, [apiConfig, beginSync, endSync]);
 
@@ -906,7 +910,7 @@ export default function App() {
               5000
             );
           } finally {
-            endSync();
+            endSync(epoch);
           }
         })();
       } else {
@@ -1010,7 +1014,7 @@ export default function App() {
               5000
             );
           } finally {
-            endSync();
+            endSync(epoch);
           }
         })();
       }
@@ -1095,7 +1099,7 @@ export default function App() {
                 5000
               );
             } finally {
-              endSync();
+              endSync(epoch);
             }
           })();
         },
@@ -1129,13 +1133,16 @@ export default function App() {
         throw new Error('인증 정보가 유효하지 않습니다.');
       }
 
+      const epoch = sessionEpochRef.current;
       beginSync();
       try {
         if (isEdit) {
           await apiUpdateLoan(apiConfig, loan);
+          if (epoch !== sessionEpochRef.current) return;
           showToast('success', '대출 정보가 수정되었습니다.');
         } else {
           await apiAddLoan(apiConfig, loan, recordIncome, incomeAccount);
+          if (epoch !== sessionEpochRef.current) return;
           showToast(
             'success',
             '새 대출이 등록되었습니다.',
@@ -1155,7 +1162,7 @@ export default function App() {
           void refreshSummaryAndMetaBackground();
         }
       } finally {
-        endSync();
+        endSync(epoch);
       }
     },
     [
@@ -1202,7 +1209,7 @@ export default function App() {
                 5000
               );
             } finally {
-              endSync();
+              endSync(epoch);
             }
           })();
         },
@@ -1346,7 +1353,7 @@ export default function App() {
             5000
           );
         } finally {
-          endSync();
+          endSync(epoch);
         }
       })();
     },
@@ -1414,7 +1421,7 @@ export default function App() {
             5000
           );
         } finally {
-          endSync();
+          endSync(epoch);
         }
       })();
     },
@@ -1460,7 +1467,7 @@ export default function App() {
                 5000
               );
             } finally {
-              endSync();
+              endSync(epoch);
             }
           })();
         },
@@ -1480,24 +1487,9 @@ export default function App() {
   );
 
   const handleConfigCleared = useCallback(() => {
-    sessionEpochRef.current += 1;
-    cacheReadyRef.current = false;
-    clearAuthTokens();
-    clearLedgerCache();
+    lockAppNow('', { showLockToast: false, purgeLocalCache: true });
     setApiConfig({ url: DEFAULT_GAS_URL, token: '' });
-    setTxCache({});
-    setLoadedFullYears({});
-    setSummaryRows([]);
-    setMetaRows([]);
-    setLoans([]);
-    setTemplates([]);
-    setYears([currentYearFallback]);
-    setSelectedYear(currentYearFallback);
-    setSelectedMonth(currentMonthFallback);
-    setInitialBlockingLoading(false);
-    setSyncCount(0);
-    setAuthState('locked');
-  }, [currentYearFallback, currentMonthFallback]);
+  }, [lockAppNow]);
 
   const handleDataMutated = useCallback(
     async (options?: { reloadYears?: boolean; clearCache?: boolean }) => {
@@ -1511,6 +1503,7 @@ export default function App() {
         });
         return;
       }
+      const epoch = sessionEpochRef.current;
       beginSync();
       try {
         const [sumData, mData, fetchedYears] = await Promise.all([
@@ -1518,11 +1511,12 @@ export default function App() {
           apiGetMeta(apiConfig),
           options?.reloadYears ? apiGetYears(apiConfig) : Promise.resolve(years),
         ]);
+        if (epoch !== sessionEpochRef.current) return;
         if (fetchedYears.length > 0) setYears(fetchedYears);
         setSummaryRows(sumData);
         setMetaRows(mData);
       } finally {
-        endSync();
+        endSync(epoch);
       }
     },
     [apiConfig, runFastBootstrap, selectedYear, years, beginSync, endSync]
@@ -1697,6 +1691,7 @@ export default function App() {
               onOpenSettings={() => navigateTab('settings')}
               onInspectCategory={(major) => {
                 setPendingMajorFilter(major);
+                setPendingMonthFilter(selectedMonth);
                 navigateTab('transactions');
               }}
             />
@@ -1711,7 +1706,11 @@ export default function App() {
               loading={yearLoading}
               isConfigured={isConfigured}
               initialMajorFilter={pendingMajorFilter}
-              onClearInitialMajorFilter={() => setPendingMajorFilter('')}
+              initialMonthFilter={pendingMonthFilter}
+              onClearInitialMajorFilter={() => {
+                setPendingMajorFilter('');
+                setPendingMonthFilter(null);
+              }}
               onYearChange={handleYearChange}
               onAddTransaction={() => handleOpenAddModal()}
               onEditTransaction={handleOpenEditModal}

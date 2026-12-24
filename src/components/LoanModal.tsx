@@ -54,6 +54,9 @@ export const LoanModal: React.FC<LoanModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const bankOptionsRef = React.useRef(bankOptions);
+  bankOptionsRef.current = bankOptions;
+
   useEffect(() => {
     if (!isOpen) return;
     setError('');
@@ -74,7 +77,9 @@ export const LoanModal: React.FC<LoanModalProps> = ({
       setIncomeAccount('');
     } else {
       const today = getTodayISO();
-      const nextYear = `${Number(today.slice(0, 4)) + 1}${today.slice(4)}`;
+      const [y, m, d] = today.split('-').map(Number);
+      const nextYearDate = new Date(y + 1, m - 1, d);
+      const nextYear = `${nextYearDate.getFullYear()}-${String(nextYearDate.getMonth() + 1).padStart(2, '0')}-${String(nextYearDate.getDate()).padStart(2, '0')}`;
       setName('');
       setLender('');
       setPrincipalStr('');
@@ -87,9 +92,9 @@ export const LoanModal: React.FC<LoanModalProps> = ({
       setStatus('상환중');
       setMemo('');
       setRecordIncome(false);
-      setIncomeAccount(bankOptions[0] || '');
+      setIncomeAccount(bankOptionsRef.current[0] || '');
     }
-  }, [isOpen, editingLoan, bankOptions]);
+  }, [isOpen, editingLoan?.loan_id]);
 
   if (!isOpen) return null;
 
@@ -118,6 +123,10 @@ export const LoanModal: React.FC<LoanModalProps> = ({
     }
     if (!startDate || !maturityDate) {
       setError('대출일자와 만기일자를 모두 입력해 주세요.');
+      return;
+    }
+    if (maturityDate < startDate) {
+      setError('만기일자는 대출일자보다 빠를 수 없습니다.');
       return;
     }
     const payDay = Math.min(31, Math.max(1, Math.round(Number(payDayStr) || 1)));
