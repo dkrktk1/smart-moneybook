@@ -10,12 +10,14 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
   }
 
   body {
     margin: 0;
     background-color: #f8fafc;
     color: #0f172a;
+    overflow-x: clip;
   }
 }
 

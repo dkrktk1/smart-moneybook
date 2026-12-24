@@ -619,7 +619,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="overflow-y-auto px-6 py-5 space-y-4">
+        <form onSubmit={handleSubmit} className="overflow-y-auto overflow-x-hidden px-4 sm:px-6 py-5 space-y-4">
           {/* 자주 쓰는 내역 불러오기 버튼 */}
           <div className="flex items-center justify-between gap-3">
             <button
@@ -732,14 +732,14 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-4">
+              <div className="pt-2.5 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4">
                 <label
                   htmlFor="tx-amount"
-                  className="text-xs font-semibold text-slate-700 whitespace-nowrap"
+                  className="text-xs font-semibold text-slate-700"
                 >
                   총 지출 금액 (현금+카드 자동 합산)
                 </label>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   <input
                     id="tx-amount"
                     type="number"
@@ -749,9 +749,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                     value={amountStr}
                     onChange={(e) => setAmountStr(e.target.value)}
                     placeholder="0"
-                    className="w-36 h-9 px-3 text-sm font-mono-num font-semibold text-right text-red-600 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500"
+                    className="flex-1 min-w-0 sm:flex-none sm:w-36 h-10 sm:h-9 px-3 text-sm font-mono-num font-semibold text-right text-red-600 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500"
                   />
-                  <span className="text-xs text-slate-500 font-medium">원</span>
+                  <span className="text-xs text-slate-500 font-medium shrink-0">원</span>
                 </div>
               </div>
               {amountVal > 0 && cashVal + cardVal > 0 && amountVal !== cashVal + cardVal && (
