@@ -614,7 +614,7 @@ export const TransactionsTab: React.FC<TransactionsTabProps> = ({
                               <td className="py-3 px-3 max-w-xs">
                                 <div className="flex items-center gap-2">
                                   <span className="font-medium text-slate-900 truncate">
-                                    {tx.사용처 || tx.내역 || '-'}
+                                    {tx.내역 || tx.사용처 || '-'}
                                   </span>
                                   {waste && (
                                     <span className="text-[11px] font-semibold text-orange-600 shrink-0">
@@ -622,10 +622,10 @@ export const TransactionsTab: React.FC<TransactionsTabProps> = ({
                                     </span>
                                   )}
                                 </div>
-                                {(tx.사용처 && tx.내역) || tx.태그 ? (
+                                {(tx.내역 && tx.사용처) || tx.태그 ? (
                                   <div className="text-xs text-slate-500 truncate mt-0.5">
-                                    {tx.사용처 && tx.내역 ? tx.내역 : ''}
-                                    {tx.사용처 && tx.내역 && tx.태그 ? ' · ' : ''}
+                                    {tx.내역 && tx.사용처 ? tx.사용처 : ''}
+                                    {tx.내역 && tx.사용처 && tx.태그 ? ' · ' : ''}
                                     {tx.태그 && (
                                       <span className="text-slate-400">
                                         {tx.태그}
@@ -650,12 +650,10 @@ export const TransactionsTab: React.FC<TransactionsTabProps> = ({
                                 </div>
                                 {tx.구분 === '지출' &&
                                   (tx.현금 > 0 || tx.카드 > 0) && (
-                                    <div className="text-[11px] font-mono-num text-slate-400">
-                                      {tx.현금 > 0 &&
-                                        `현금 ${tx.현금.toLocaleString('ko-KR')}`}
-                                      {tx.현금 > 0 && tx.카드 > 0 && ' · '}
-                                      {tx.카드 > 0 &&
-                                        `카드 ${tx.카드.toLocaleString('ko-KR')}`}
+                                    <div className="text-[11px] text-slate-400">
+                                      {[tx.현금 > 0 && '현금', tx.카드 > 0 && '카드']
+                                        .filter(Boolean)
+                                        .join(' · ')}
                                     </div>
                                   )}
                               </td>
@@ -741,11 +739,11 @@ export const TransactionsTab: React.FC<TransactionsTabProps> = ({
                                 )}
                               </div>
                               <p className="text-sm font-semibold text-slate-900 mt-0.5 truncate">
-                                {tx.사용처 || tx.내역 || '-'}
+                                {tx.내역 || tx.사용처 || '-'}
                               </p>
-                              {tx.사용처 && tx.내역 && (
+                              {tx.내역 && tx.사용처 && (
                                 <p className="text-xs text-slate-500 truncate">
-                                  {tx.내역}
+                                  {tx.사용처}
                                 </p>
                               )}
                             </div>

@@ -466,11 +466,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                           )}
                         </div>
                         <p className="text-sm font-semibold text-slate-900 mt-0.5 truncate">
-                          {tx.사용처 || tx.내역 || '-'}
+                          {tx.내역 || tx.사용처 || '-'}
                         </p>
-                        {tx.사용처 && tx.내역 && (
+                        {tx.내역 && tx.사용처 && (
                           <p className="text-xs text-slate-500 mt-0.5 break-words">
-                            {tx.내역}
+                            {tx.사용처}
                           </p>
                         )}
                       </div>
